@@ -8,3 +8,7 @@ Win11Debloat-Log*.txt
 # Screenshot is added manually by the maintainer after first run
 # (uncomment the next line only if you do not want it tracked)
 # docs/screenshot-gui.png
+
+# Release build output - uploaded as GitHub Release assets, never committed
+dist/
+*.zip
