@@ -71,7 +71,7 @@ param(
     [switch]$LibraryMode
 )
 
-$Script:ScriptVersion = '1.0.0'
+$Script:ScriptVersion = '1.0.1'
 $Script:PresetLevels = [ordered]@{
     Safe     = 1
     Balanced = 2
@@ -407,9 +407,22 @@ function ConvertTo-RegistryValue {
     param($Value, [string]$Type)
     if ($Type -eq 'DWord' -and $Value -is [string] -and $Value.StartsWith('0x')) {
         $u = [Convert]::ToUInt32($Value.Substring(2), 16)
-        return [int32]$u
+        # BitConverter: ep kieu bit-thuan, khong bao gio Overflow (khac [int32]$u voi UInt32 lon)
+        return [BitConverter]::ToInt32([BitConverter]::GetBytes($u), 0)
     }
-    if ($Type -eq 'DWord') { return [int]$Value }
+    if ($Type -eq 'DWord') {
+        # Dung Int64 trung gian: chiu duoc ca "-1" (DWORD 0xFFFFFFFF doc len dang Int32)
+        # lan "4294967295" (dang thap phan khong dau). [int] truc tiep se OverflowException o truong hop sau,
+        # con [uint32] truc tiep se OverflowException o truong hop dau - ca hai deu da kiem chung.
+        $longValue = [long]$Value
+        if ($longValue -ge [int]::MinValue -and $longValue -le [int]::MaxValue) {
+            return [int]$longValue
+        }
+        if ($longValue -gt [int]::MaxValue -and $longValue -le [uint32]::MaxValue) {
+            return [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$longValue), 0)
+        }
+        throw "Gia tri DWORD ngoai pham vi Int32/UInt32: $Value"
+    }
     return [string]$Value
 }
 
@@ -423,13 +436,36 @@ function Set-RegistryValueSafe {
     New-ItemProperty -Path $Path -Name $Name -Value $converted -PropertyType $Type -Force -ErrorAction Stop | Out-Null
 }
 
+function ConvertTo-NativeRegistryPath {
+    param([string]$Path)
+    return ($Path -replace '^HKLM:\\', 'HKLM\' -replace '^HKCU:\\', 'HKCU\')
+}
+
 function Remove-RegistryValueSafe {
-    param([string]$Path, [string]$Name)
-    if (Test-Path -Path $Path) {
-        $exists = Get-ItemProperty -Path $Path -ErrorAction SilentlyContinue
-        if ($null -ne $exists -and ($exists.PSObject.Properties.Name -contains $Name)) {
-            Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
+    param(
+        [string]$Path,
+        [string]$Name,
+        [bool]$KeyExisted = $false
+    )
+    if (-not (Test-Path -Path $Path)) { return }
+    if ($Name -ieq '(Default)') {
+        # Remove-ItemProperty KHONG xoa duoc gia tri mac dinh (da kiem chung: bao "Property does not exist"
+        # du gia tri ton tai) -> phai xu ly rieng:
+        if (-not $KeyExisted) {
+            # Key do tweak tao ra (vd InprocServer32 cua menu chuot phai co dien): xoa ca key thi moi tat han duoc tweak.
+            Remove-Item -Path $Path -Recurse -Force -ErrorAction Stop
         }
+        else {
+            # Key da co san tu truoc, chi chua co gia tri mac dinh: xoa rieng default bang reg.exe /ve, giu nguyen key + value khac.
+            $nativePath = ConvertTo-NativeRegistryPath -Path $Path
+            & reg.exe delete $nativePath /ve /f | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "reg delete /ve that bai (exit $LASTEXITCODE) cho $Path" }
+        }
+        return
+    }
+    $exists = Get-ItemProperty -Path $Path -ErrorAction SilentlyContinue
+    if ($null -ne $exists -and ($exists.PSObject.Properties.Name -contains $Name)) {
+        Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
     }
 }
 
@@ -514,8 +550,9 @@ function New-BackupSet {
         $key = "$($entry.Path)|$($entry.Name)"
         if ($seenReg.ContainsKey($key)) { continue }
         $seenReg[$key] = $true
-        $rec = @{ Path = $entry.Path; Name = $entry.Name; Type = $entry.Type; Existed = $false; Value = $null }
+        $rec = @{ Path = $entry.Path; Name = $entry.Name; Type = $entry.Type; Existed = $false; Value = $null; KeyExisted = $false }
         if (Test-Path -Path $entry.Path) {
+            $rec.KeyExisted = $true
             $props = Get-ItemProperty -Path $entry.Path -ErrorAction SilentlyContinue
             if ($null -ne $props -and ($props.PSObject.Properties.Name -contains $entry.Name)) {
                 $rec.Existed = $true
@@ -624,9 +661,20 @@ function Invoke-AppxRemoval {
             }
             else {
                 try {
+                    # Lay ten hien thi than thien tu manifest truoc khi go ( de Restore-Appx tim tren Store cho dung,
+                    # vi ten noi bo nhu MicrosoftWindows.Client.WebExperience tim bang winget --name se khong ra).
+                    $displayName = [string]$pkg.Name
+                    try {
+                        $manifest = Get-AppxPackageManifest -Package $pkg.PackageFullName -ErrorAction Stop
+                        $firstApp = @($manifest.Package.Applications.Application) | Select-Object -First 1
+                        if ($firstApp -and $firstApp.DisplayName -and ([string]$firstApp.DisplayName) -notlike 'ms-resource:*') {
+                            $displayName = [string]$firstApp.DisplayName
+                        }
+                    }
+                    catch { }
                     Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction Stop
                     Write-Log "Da go Appx: $($pkg.Name)" 'Success'
-                    $removed += @{ Name = [string]$pkg.Name; PackageFamilyName = [string]$pkg.PackageFamilyName; PackageFullName = [string]$pkg.PackageFullName; Pattern = $pattern }
+                    $removed += @{ Name = [string]$pkg.Name; DisplayName = $displayName; PackageFamilyName = [string]$pkg.PackageFamilyName; PackageFullName = [string]$pkg.PackageFullName; Pattern = $pattern }
                 }
                 catch { Write-Log ("Go Appx that bai {0}: {1}" -f $pkg.PackageFamilyName, $_.Exception.Message) 'Warn' }
             }
@@ -644,7 +692,7 @@ function Invoke-AppxRemoval {
                 try {
                     Remove-ProvisionedAppxPackage -Online -PackageName $prov.PackageName -ErrorAction Stop | Out-Null
                     Write-Log "Da go provisioned Appx: $($prov.DisplayName)" 'Success'
-                    $removed += @{ Name = [string]$prov.DisplayName; PackageFamilyName = [string]$prov.PackageName; PackageFullName = [string]$prov.PackageName; Pattern = $pattern }
+                    $removed += @{ Name = [string]$prov.DisplayName; DisplayName = [string]$prov.DisplayName; PackageFamilyName = [string]$prov.PackageName; PackageFullName = [string]$prov.PackageName; Pattern = $pattern }
                 }
                 catch { Write-Log ("Go provisioned that bai {0}: {1}" -f $prov.PackageName, $_.Exception.Message) 'Warn' }
             }
@@ -872,24 +920,75 @@ function New-AppxRestoreScript {
         [string]$BackupDir,
         [array]$Removed
     )
-    $lines = @(
-        '# Win11ExtremeDebloat - Restore Appx (file tu dong sinh khi Restore)',
-        '# Chay bang PowerShell quyen Admin: .\Restore-Appx.ps1',
-        '# Luu y: winget se thu cai lai theo ten ung dung tu Microsoft Store.',
-        '# Neu app nao khong tim thay, cai thu cong tu Microsoft Store (tim theo ten ben duoi).',
-        '$apps = @('
-    )
+    # Ban patched: thu tu khoi phuc la (1) dang ky lai tu AppXManifest.xml con sot tren dia,
+    # (2) goi staged con sot, (3) winget theo TEN HIEN THI (khong dung ten noi bo nhu
+    # MicrosoftWindows.Client.WebExperience vi winget --name se khong tim thay).
+    # Luu y trung thuc: app da go ca ban provisioned thi thu muc WindowsApps thuong da bi xoa,
+    # nen buoc 1-2 la best-effort; buoc 3 / cai thu cong tu Store la duong chinh.
+    $header = @'
+# Win11ExtremeDebloat - Restore Appx (file tu dong sinh khi Restore)
+# Chay bang PowerShell quyen Admin: .\Restore-Appx.ps1
+$apps = @(
+'@
+    $appLines = @()
     foreach ($r in $Removed) {
         $safeName = ([string]$r.Name) -replace "'", "''"
-        $lines += "    '$safeName'  # $($r.PackageFamilyName)"
+        $safeDisplay = ([string]$r.DisplayName) -replace "'", "''"
+        $safeFullName = ([string]$r.PackageFullName) -replace "'", "''"
+        $appLines += "    @{ Name = '$safeName'; DisplayName = '$safeDisplay'; PackageFullName = '$safeFullName' }"
     }
-    $lines += ')'
-    $lines += 'foreach ($app in $apps) {'
-    $lines += '    Write-Host "Dang thu cai lai: $app"'
-    $lines += '    winget install --name $app --source msstore --accept-package-agreements --accept-source-agreements'
-    $lines += '}'
-    $lines += 'Write-Host "Xong. Mot so app co the can cai thu cong tu Microsoft Store."'
-    Set-Content -Path (Join-Path $BackupDir 'Restore-Appx.ps1') -Value $lines -Encoding UTF8
+    $body = @'
+)
+$displayNames = @{
+    'Microsoft.BingNews' = 'Microsoft News'
+    'Microsoft.BingWeather' = 'MSN Weather'
+    'Microsoft.MicrosoftSolitaireCollection' = 'Microsoft Solitaire Collection'
+    'Clipchamp.Clipchamp' = 'Clipchamp'
+    'SpotifyAB.SpotifyMusic' = 'Spotify'
+    'Microsoft.SkypeApp' = 'Skype'
+    'Microsoft.People' = 'People'
+    'Microsoft.GetHelp' = 'Get Help'
+    'Microsoft.GamingApp' = 'Xbox'
+    'Microsoft.XboxApp' = 'Xbox'
+    'Microsoft.WindowsStore' = 'Microsoft Store'
+    'Microsoft.OutlookForWindows' = 'Outlook'
+    'Microsoft.Copilot' = 'Microsoft Copilot'
+    'Microsoft.Todos' = 'Microsoft To Do'
+    'Microsoft.PowerAutomateDesktop' = 'Power Automate'
+    'Microsoft.DevHome' = 'Dev Home'
+    'MicrosoftWindows.Client.WebExperience' = 'Windows Widgets'
+    'Microsoft.MixedReality.Portal' = 'Mixed Reality Portal'
+}
+foreach ($app in $apps) {
+    Write-Host "Dang khoi phuc: $($app.Name)"
+    $registered = $false
+    $candidates = @()
+    if ($app.PackageFullName) {
+        $candidates += (Join-Path (Join-Path $env:ProgramFiles 'WindowsApps') ($app.PackageFullName + '\AppXManifest.xml'))
+    }
+    $staged = Get-AppxPackage -AllUsers -Name $app.Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($staged) { $candidates += (Join-Path $staged.InstallLocation 'AppXManifest.xml') }
+    foreach ($manifestPath in $candidates) {
+        if (-not $manifestPath -or -not (Test-Path $manifestPath)) { continue }
+        try {
+            Add-AppxPackage -DisableDevelopmentMode -Register $manifestPath -ErrorAction Stop
+            Write-Host "  Da dang ky lai tu dia: $manifestPath"
+            $registered = $true
+            break
+        }
+        catch { Write-Warning "  Dang ky lai that bai ($manifestPath): $($_.Exception.Message)" }
+    }
+    if ($registered) { continue }
+    $display = $app.DisplayName
+    if (-not $display -or $display -like 'ms-resource:*') { $display = $displayNames[$app.Name] }
+    if (-not $display) { $display = $app.Name }
+    Write-Host "  Cai lai tu Microsoft Store (winget, ten hien thi: $display)"
+    winget install --name $display --source msstore --accept-package-agreements --accept-source-agreements
+}
+Write-Host "Xong. App nao winget khong tim thay, hay cai thu cong tu Microsoft Store theo ten hien thi o tren."
+'@
+    $text = $header + "`n" + ($appLines -join "`n") + "`n" + $body
+    Set-Content -Path (Join-Path $BackupDir 'Restore-Appx.ps1') -Value $text -Encoding UTF8
 }
 
 function Restore-Backup {
@@ -928,7 +1027,10 @@ function Restore-Backup {
                         Set-RegistryValueSafe -Path $rec.Path -Name $rec.Name -Value $rec.Value -Type $rec.Type
                     }
                     else {
-                        Remove-RegistryValueSafe -Path $rec.Path -Name $rec.Name
+                        # Backup cu (truoc ban patched) khong co KeyExisted -> mac dinh $false (xoa ca key mac dinh, dung cho tweak '(Default)')
+                        $keyExisted = $false
+                        if ($rec.PSObject.Properties.Name -contains 'KeyExisted') { $keyExisted = [bool]$rec.KeyExisted }
+                        Remove-RegistryValueSafe -Path $rec.Path -Name $rec.Name -KeyExisted $keyExisted
                     }
                 }
                 catch { Write-Log ("Restore registry that bai {0}\{1}: {2}" -f $rec.Path, $rec.Name, $_.Exception.Message) 'Warn' }
@@ -1290,10 +1392,10 @@ function Show-DebloatGui {
     $tabs.TabPages.Add($tabGaming)
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = 'Mẹo: đổi Preset để tick mặc định — bỏ tick mục không muốn dùng, và chạy Dry-Run trước.'
+    $hint.Text = 'Mẹo: đổi Preset để tick mặc định — bỏ tick mục không muốn dùng.'
     $hint.Dock = [System.Windows.Forms.DockStyle]::Bottom
     $hint.Height = 20
-    $tabs.Controls.Add($hint)
+    $logPanel.Controls.Add($hint)
 
     $gui.ComboPreset.Add_SelectedIndexChanged({ Refresh-GuiLists })
     $gui.BtnApply.Add_Click({ Invoke-GuiApply })

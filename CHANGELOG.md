@@ -4,6 +4,25 @@ Mọi thay đổi đáng chú ý của dự án đều được ghi ở đây.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/), dự án theo
 [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.0.1] - 2026-12-11
+
+### Fixed
+- **Registry `(Default)` restore**: `Remove-ItemProperty` không xóa được giá trị mặc định của key
+  (đã kiểm chứng thực nghiệm). Backup nay lưu thêm `KeyExisted`; khi restore, key không tồn tại
+  trước đó thì xóa cả key (vd `InprocServer32` của menu chuột phải cổ điển), key đã có sẵn thì
+  dùng `reg delete /ve` xóa riêng giá trị mặc định, giữ nguyên các value khác.
+- **DWORD overflow**: `ConvertTo-RegistryValue` dùng Int64 trung gian + BitConverter khi ép kiểu bit,
+  xử lý cả `0xFFFFFFFF`, chuỗi `4294967295` và `-1` mà không OverflowException.
+- **GUI**: chuyển label hint từ TabControl sang log panel (tránh bị cắt/hiển thị sai trên một số bản .NET),
+  đồng thời làm mới ảnh chụp GUI trong README.
+- **Restore-Appx tự sinh**: thử đăng ký lại từ `AppXManifest.xml` còn sót trong WindowsApps trước,
+  fallback cài lại từ Microsoft Store bằng **tên hiển thị** (map tên nội bộ → tên Store, vd
+  `Microsoft.GamingApp` → `Xbox`) thay vì tìm bằng tên nội bộ; từ nay lưu DisplayName lúc gỡ Appx.
+
+### Notes
+- Đường one-liner `irm ... | iex` và việc ép chạy bằng Windows PowerShell 5.1 giữ nguyên chủ ý thiết kế
+  (tương thích Appx/WinForms; chế độ chạy bằng file vẫn truyền đủ tham số khi tự nâng quyền).
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

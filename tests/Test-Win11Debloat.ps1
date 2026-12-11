@@ -142,6 +142,64 @@ catch {
 }
 Assert-True 'In-memory (irm | iex) DryRun Safe chay duoc qua scriptblock' $inMemOk
 
+# 11) Hoi quy tu review patched v1.0.1
+Assert-True 'DWORD hex 0xFFFFFFFF -> -1' ((ConvertTo-RegistryValue -Value '0xFFFFFFFF' -Type 'DWord') -eq -1)
+Assert-True 'DWORD chuoi 4294967295 -> -1 khong overflow' ((ConvertTo-RegistryValue -Value '4294967295' -Type 'DWord') -eq -1)
+Assert-True 'DWORD chuoi -1 -> -1' ((ConvertTo-RegistryValue -Value '-1' -Type 'DWord') -eq -1)
+Assert-True 'DWORD 10 -> 10' ((ConvertTo-RegistryValue -Value '10' -Type 'DWord') -eq 10)
+
+$scratchBase = 'HKCU:\Software\Win11DebloatPatchTest'
+try {
+    if (Test-Path $scratchBase) { Remove-Item $scratchBase -Recurse -Force }
+    $sub = "$scratchBase\InprocServer32"
+    New-Item -Path $sub -Force | Out-Null
+    New-ItemProperty -Path $sub -Name '(Default)' -Value '' -PropertyType String -Force | Out-Null
+    Remove-RegistryValueSafe -Path $sub -Name '(Default)' -KeyExisted $false
+    Assert-True 'Restore (Default) khi key khong ton tai truoc: xoa ca key' (-not (Test-Path $sub))
+
+    New-Item -Path $sub -Force | Out-Null
+    New-ItemProperty -Path $sub -Name 'Keep' -Value 123 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $sub -Name '(Default)' -Value 'x' -PropertyType String -Force | Out-Null
+    Remove-RegistryValueSafe -Path $sub -Name '(Default)' -KeyExisted $true
+    Assert-True 'Restore (Default) khi key da ton tai: key + value khac giu nguyen' `
+        ((Test-Path $sub) -and ((Get-ItemProperty -Path $sub).Keep -eq 123))
+    Assert-True 'Restore (Default) khi key da ton tai: chi xoa gia tri mac dinh' `
+        ($null -eq (Get-Item -Path $sub).GetValue(''))
+}
+catch {
+    Write-Output ("  Registry (Default) loi: {0}" -f $_.Exception.Message)
+    Assert-True 'Registry (Default) restore khong loi' $false
+}
+finally {
+    if (Test-Path $scratchBase) { Remove-Item $scratchBase -Recurse -Force }
+}
+
+$scriptTextNow = [string](Get-Content -Path $scriptPath -Raw -Encoding UTF8)
+Assert-True 'Hint gan vao logPanel thay vi TabControl' `
+    (($scriptTextNow -match [regex]::Escape('$logPanel.Controls.Add($hint)')) -and ($scriptTextNow -notmatch [regex]::Escape('$tabs.Controls.Add($hint)')))
+
+$tmpDir = Join-Path $env:TEMP ('Win11DebloatTest-' + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $sampleRemoved = @(
+        @{ Name = 'Microsoft.BingNews'; DisplayName = 'News'; PackageFullName = 'Microsoft.BingNews_1.0_x64__8wekyb3d8bbwe' },
+        @{ Name = 'Microsoft.GamingApp'; DisplayName = 'Microsoft.GamingApp'; PackageFullName = 'Microsoft.GamingApp_1.0_x64__8wekyb3d8bbwe' }
+    )
+    New-AppxRestoreScript -BackupDir $tmpDir -Removed $sampleRemoved
+    $gen = [string](Get-Content -Path (Join-Path $tmpDir 'Restore-Appx.ps1') -Raw -Encoding UTF8)
+    Assert-True 'Restore-Appx co buoc dang ky lai tu dia (Add-AppxPackage -Register)' ($gen -match 'Add-AppxPackage -DisableDevelopmentMode -Register')
+    Assert-True 'Restore-Appx tim manifest trong WindowsApps' ($gen -match 'WindowsApps')
+    Assert-True 'Restore-Appx map ten noi bo sang ten hien thi tren Store' ($gen -match [regex]::Escape("'Microsoft.GamingApp' = 'Xbox'"))
+    Assert-True 'Restore-Appx fallback winget theo bien display' ($gen -match 'winget install --name \$display')
+}
+catch {
+    Write-Output ("  Sinh Restore-Appx loi: {0}" -f $_.Exception.Message)
+    Assert-True 'Sinh Restore-Appx khong loi' $false
+}
+finally {
+    if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
+}
+
 Write-Host ''
 Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })
 if ($script:Fail -gt 0) {
