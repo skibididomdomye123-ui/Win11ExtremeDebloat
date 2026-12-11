@@ -124,6 +124,24 @@ else {
     Write-Host '[SKIP] DryRun smoke (da truyen -SkipDryRunSmoke)' -ForegroundColor Yellow
 }
 
+# 10) Che do in-memory nhu irm | iex (khong co file .ps1 tren dia)
+Assert-True 'SourceUrl tro den raw.githubusercontent.com dung repo' `
+    ($Script:SourceUrl -like 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/*')
+$inMemCmd = Get-InMemoryElevatedCommand
+Assert-True 'Lenh tu nang quyen in-memory dung dang irm <url> | iex' `
+    (($inMemCmd -like 'irm *') -and ($inMemCmd -like '*| iex') -and ($inMemCmd -match [regex]::Escape($Script:SourceUrl)))
+$inMemOk = $true
+try {
+    $codeText = [string](Get-Content -Path $scriptPath -Raw -Encoding UTF8)
+    $sb = [scriptblock]::Create($codeText)
+    & $sb -NoGui -DryRun -Preset Safe -ForceInsane *>$null
+}
+catch {
+    $inMemOk = $false
+    Write-Host ("  In-memory DryRun loi: {0}" -f $_.Exception.Message) -ForegroundColor Red
+}
+Assert-True 'In-memory (irm | iex) DryRun Safe chay duoc qua scriptblock' $inMemOk
+
 Write-Host ''
 Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })
 if ($script:Fail -gt 0) {

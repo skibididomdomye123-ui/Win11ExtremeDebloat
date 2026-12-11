@@ -13,6 +13,7 @@
     vao thu muc backups\<thoi gian>-<preset>\ de co the Restore lai.
 
     Cach de nhat: double-click Run-Win11Debloat.bat (tu xin quyen Admin, mo GUI).
+    Chay nhanh 1 dong (khong can tai file): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/main/Win11Debloat.ps1 | iex
     CLI: .\Win11Debloat.ps1 -Preset Extreme -NoGui
          .\Win11Debloat.ps1 -Preset Extreme -NoGui -DryRun
          .\Win11Debloat.ps1 -Restore
@@ -82,7 +83,10 @@ $Script:SkipRestorePointFlag = [bool]$SkipRestorePoint
 $Script:DnsFlag = [bool]$SetDnsCloudflare
 $Script:LogFile = $null
 $Script:GuiLogCallback = $null
-$Script:ScriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+# Thu muc goc cua script. Khi chay qua irm | iex khong co file tren dia -> dung Desktop (backup se nam o Desktop\backups).
+$Script:ScriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } elseif ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { [Environment]::GetFolderPath('Desktop') }
+# URL nguon de tu khoi dong lai khi chay qua irm | iex (khong co file .ps1 tren dia).
+$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/main/Win11Debloat.ps1'
 
 # Cac service KHONG BAO GIO duoc dung toi o bat ky preset nao (dung vao la Windows chet).
 $Script:NeverDisableServices = @(
@@ -138,13 +142,29 @@ function Test-IsAdmin {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Get-InMemoryElevatedCommand {
+    # Lenh chay lai trong cua so Admin khi script duoc nap qua irm | iex (khong co $PSCommandPath).
+    return "irm '$($Script:SourceUrl)' | iex"
+}
+
 function Invoke-SelfElevateIfNeeded {
     # Tra ve $true neu da launch tien trinh elevated moi (tien trinh hien tai nen thoat).
     if ($LibraryMode -or $Script:IsDryRun) { return $false }
     if (Test-IsAdmin) { return $false }
     if (-not $PSCommandPath) {
-        Write-Log 'Can quyen Admin va file .ps1 chay truc tiep. Hay double-click Run-Win11Debloat.bat, hoac mo PowerShell bang quyen Admin roi chay lai.' 'Error'
-        return $false
+        # Dang chay in-memory qua irm | iex: khong co file de relaunch, nen mo PowerShell Admin va nap lai tu URL nguon.
+        $psExeInMem = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $elevatedArgs = '-NoProfile -ExecutionPolicy Bypass -Command "' + (Get-InMemoryElevatedCommand) + '"'
+        Write-Log 'Dang chay qua one-liner (irm | iex) nen chua co file .ps1 tren dia. Dang mo lai PowerShell Admin va nap lai tu URL nguon...' 'Warn'
+        try {
+            Start-Process -FilePath $psExeInMem -ArgumentList $elevatedArgs -Verb RunAs -ErrorAction Stop
+            return $true
+        }
+        catch {
+            Write-Log ("Khong mo duoc cua so Admin moi: {0}" -f $_.Exception.Message) 'Error'
+            Write-Log 'Hay mo PowerShell bang quyen Admin roi chay lai lenh irm | iex, hoac tai file zip o muc Releases ve chay bang file .bat.' 'Warn'
+            return $false
+        }
     }
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '"{0}"' -f $PSCommandPath)
     foreach ($key in $PSBoundParameters.Keys) {
