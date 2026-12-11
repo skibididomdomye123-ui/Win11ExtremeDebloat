@@ -200,6 +200,119 @@ finally {
     if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
 }
 
+# 12) Hoi quy review vong 2 (v1.0.2): JSON array tren PS 5.1, BoundParams, du lieu tweak, baseline
+$jsonTmp = Join-Path $env:TEMP ('Win11DebloatJsonTest-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    Set-Content -Path $jsonTmp -Value '[]' -Encoding UTF8
+    Assert-True 'Read-JsonArrayFile: [] -> 0 phan tu' ((@(Read-JsonArrayFile -Path $jsonTmp)).Count -eq 0)
+    Set-Content -Path $jsonTmp -Value '{"Name":"A"}' -Encoding UTF8
+    $one = @(Read-JsonArrayFile -Path $jsonTmp)
+    Assert-True 'Read-JsonArrayFile: 1 object -> 1 phan tu dung ten' ($one.Count -eq 1 -and $one[0].Name -eq 'A')
+    Set-Content -Path $jsonTmp -Value '[{"Name":"A"},{"Name":"B"}]' -Encoding UTF8
+    $two = @(Read-JsonArrayFile -Path $jsonTmp)
+    Assert-True 'Read-JsonArrayFile: 2 phan tu khong bi gom thanh 1' ($two.Count -eq 2 -and (@($two | ForEach-Object { $_.Name }) -join ',' -eq 'A,B'))
+    Set-Content -Path $jsonTmp -Value '[{"Name":"A"},{"Name":"B"},{"Name":"C"}]' -Encoding UTF8
+    Assert-True 'Read-JsonArrayFile: 3 phan tu -> 3' ((@(Read-JsonArrayFile -Path $jsonTmp)).Count -eq 3)
+}
+finally {
+    if (Test-Path $jsonTmp) { Remove-Item $jsonTmp -Force }
+}
+
+# Section 10 chay scriptblock trong cung scope nen da ghi de BoundParams - nap lai script de chup lai sach se truoc khi kiem tra
+. $scriptPath -LibraryMode -Preset Balanced
+Assert-True 'BoundParams duoc chup tai top-level (PSBoundParameters cua script)' (($Script:BoundParams.ContainsKey('LibraryMode')) -and ($Script:BoundParams['Preset'] -eq 'Balanced'))
+$oldBound = $Script:BoundParams
+try {
+    $Script:BoundParams = @{ Preset = 'Balanced'; Restore = [switch]$true; NoGui = [switch]$false; BackupPath = 'C:\Back ups\x' }
+    $elevArgs = @(Get-ElevatedFileArgumentList)
+    Assert-True 'Elevate file-mode giu -Preset Balanced' ((($elevArgs -join ' ') -match '-Preset') -and (($elevArgs -join ' ') -match 'Balanced'))
+    Assert-True 'Elevate file-mode giu -Restore, khong kem switch false' (($elevArgs -contains '-Restore') -and ($elevArgs -notcontains '-NoGui'))
+    $inMem = Get-InMemoryElevatedCommand
+    Assert-True 'Elevate in-memory giu tham so qua scriptblock' (($inMem -match 'scriptblock') -and ($inMem -match [regex]::Escape("-Preset 'Balanced'")) -and ($inMem -match '-Restore'))
+}
+finally {
+    $Script:BoundParams = $oldBound
+}
+
+$teamsItem = $Script:AppxTweaks | Where-Object { $_.Pattern -eq '*Teams*' } | Select-Object -First 1
+Assert-True 'Teams: chi o Extreme (3) va mo ta canh bao dung cong ty' ($teamsItem.MinLevel -eq 3 -and $teamsItem.Description -match 'cong ty')
+$endTaskItem = $Script:RegistryTweaks | Where-Object { $_.Name -eq 'TaskbarEndTask' } | Select-Object -First 1
+Assert-True 'TaskbarEndTask dung duoi TaskbarDeveloperSettings' ($endTaskItem.Path -like '*Advanced\TaskbarDeveloperSettings')
+$mouseOk = $true
+foreach ($mn in @('MouseSpeed', 'MouseThreshold1', 'MouseThreshold2')) {
+    $mi = $Script:RegistryTweaks | Where-Object { $_.Name -eq $mn } | Select-Object -First 1
+    if ($mi.Type -ne 'String') { $mouseOk = $false }
+}
+Assert-True 'MouseSpeed/Threshold la String nhu Windows dung' $mouseOk
+$gpuItem = $Script:RegistryTweaks | Where-Object { $_.Name -eq 'GPU Priority' } | Select-Object -First 1
+Assert-True 'GPU Priority la DWord' ($gpuItem.Type -eq 'DWord')
+$xboxGamingOverlay = $Script:AppxTweaks | Where-Object { $_.Pattern -eq '*XboxGamingOverlay*' } | Select-Object -First 1
+Assert-True 'Co pattern XboxGamingOverlay (Win11 hien tai) o Insane' ($null -ne $xboxGamingOverlay -and $xboxGamingOverlay.MinLevel -eq 4)
+
+$baseRoot = Join-Path $env:TEMP ('Win11DebloatBaselineTest-' + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $baseRoot -Force | Out-Null
+    $oldDir = Join-Path $baseRoot '20260101-000000-Balanced'; New-Item -ItemType Directory -Path $oldDir -Force | Out-Null
+    $baseDir = Join-Path $baseRoot '20260102-000000-Extreme'; New-Item -ItemType Directory -Path $baseDir -Force | Out-Null
+    $newDir = Join-Path $baseRoot '20260103-000000-Extreme'; New-Item -ItemType Directory -Path $newDir -Force | Out-Null
+    Set-Content -Path (Join-Path $oldDir 'manifest.json') -Value '{"IsBaseline":false}' -Encoding UTF8
+    Set-Content -Path (Join-Path $baseDir 'manifest.json') -Value '{"IsBaseline":true}' -Encoding UTF8
+    Set-Content -Path (Join-Path $newDir 'manifest.json') -Value '{"IsBaseline":false}' -Encoding UTF8
+    (Get-Item $oldDir).LastWriteTime = (Get-Date).AddDays(-3)
+    (Get-Item $baseDir).LastWriteTime = (Get-Date).AddDays(-2)
+    (Get-Item $newDir).LastWriteTime = (Get-Date).AddDays(-1)
+    Assert-True 'Restore mac dinh tro ve BASELINE thay vi backup moi nhat' ((Get-DefaultRestoreBackup -Root $baseRoot) -eq $baseDir)
+    Assert-True 'Get-LatestBackup van lay thu muc moi nhat' ((Get-LatestBackup -Root $baseRoot) -eq $newDir)
+}
+finally {
+    if (Test-Path $baseRoot) { Remove-Item $baseRoot -Recurse -Force }
+}
+
+# 13) Vong Applying -> Restore that tren registry nhap HKCU (bat loi JSON/restore neu con)
+$roundRoot = 'HKCU:\Software\Win11DebloatRoundTripTest'
+$roundBackupDir = $null
+# Section 10 chay scriptblock DryRun trong cung session scope lam $Script:IsDryRun dinh = $true -> phai tat lai de Apply that vao key nhap
+$Script:IsDryRun = $false
+try {
+    if (Test-Path $roundRoot) { Remove-Item $roundRoot -Recurse -Force }
+    $rk1 = "$roundRoot\Client"
+    $rk2 = "$roundRoot\InprocServer32"
+    New-Item -Path $rk1 -Force | Out-Null
+    New-ItemProperty -Path $rk1 -Name 'OrigVal' -Value 42 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $rk1 -Name '(Default)' -Value 'orig' -PropertyType String -Force | Out-Null
+    $roundSelection = @{
+        Appx = @()
+        Registry = @(
+            @{ Path = $rk1; Name = 'OrigVal'; Value = 99; Type = 'DWord'; MinLevel = 1; Category = 'Privacy'; Description = 'roundtrip' },
+            @{ Path = $rk1; Name = 'NewVal'; Value = 7; Type = 'DWord'; MinLevel = 1; Category = 'Privacy'; Description = 'roundtrip' },
+            @{ Path = $rk1; Name = '(Default)'; Value = 'changed'; Type = 'String'; MinLevel = 1; Category = 'Explorer'; Description = 'roundtrip' },
+            @{ Path = $rk2; Name = '(Default)'; Value = ''; Type = 'String'; MinLevel = 1; Category = 'Explorer'; Description = 'roundtrip' }
+        )
+        Services = @()
+        ScheduledTasks = @()
+        Commands = @()
+    }
+    $roundBackupDir = New-BackupSet -Selection $roundSelection -PresetName 'TestRoundTrip'
+    Invoke-RegistryTweaksApply -Selection $roundSelection
+    $appliedProps = Get-ItemProperty -Path $rk1
+    Assert-True 'RoundTrip sau Apply: OrigVal=99, NewVal=7, key2 da tao' `
+        (($appliedProps.OrigVal -eq 99) -and ($appliedProps.NewVal -eq 7) -and (Test-Path $rk2))
+    Restore-Backup -BackupPath $roundBackupDir
+    $restoredProps = Get-ItemProperty -Path $rk1
+    Assert-True 'RoundTrip sau Restore: OrigVal tro ve 42' ($restoredProps.OrigVal -eq 42)
+    Assert-True 'RoundTrip sau Restore: NewVal bi xoa' ($restoredProps.PSObject.Properties.Name -notcontains 'NewVal')
+    Assert-True 'RoundTrip sau Restore: (Default) tro ve orig' (((Get-Item -Path $rk1).GetValue('')) -eq 'orig')
+    Assert-True 'RoundTrip sau Restore: key2 khong ton tai truoc do bi xoa ca key' (-not (Test-Path $rk2))
+}
+catch {
+    Write-Output ("  RoundTrip loi: {0}" -f $_.Exception.Message)
+    Assert-True 'RoundTrip Apply->Restore khong loi' $false
+}
+finally {
+    if (Test-Path $roundRoot) { Remove-Item $roundRoot -Recurse -Force }
+    if ($roundBackupDir -and (Test-Path $roundBackupDir)) { Remove-Item $roundBackupDir -Recurse -Force }
+}
+
 Write-Host ''
 Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })
 if ($script:Fail -gt 0) {

@@ -4,6 +4,38 @@ Mọi thay đổi đáng chú ý của dự án đều được ghi ở đây.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/), dự án theo
 [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.0.2] - 2026-12-11
+
+### Fixed
+- **Restore hỏng trên PowerShell 5.1 (nghiêm trọng, đã kiểm chứng thực nghiệm):** `@(... | ConvertFrom-Json)`
+  gom cả mảng JSON thành 1 phần tử (2 service A,B đọc thành 1 service tên "A B") khiến service không được
+  khôi phục và registry mới tạo không bị xóa. Thêm helper `Read-JsonArrayFile` (tách 2 bước) dùng cho mọi
+  chỗ đọc backup JSON (registry, services, scheduled tasks, DNS, Appx đã gỡ).
+- **Mất tham số khi tự nâng quyền:** `$PSBoundParameters` bên trong function là của chính function đó (luôn rỗng),
+  nên chạy `-Restore` chưa có quyền Admin sẽ mở lại GUI mặc định. Đã chụp `$Script:BoundParams` ở top-level,
+  dùng cho cả đường chạy file lẫn in-memory (`irm | iex` kèm tham số).
+- **`sc.exe`, `bcdedit`, `powercfg`, `fsutil` báo thành công giả:** các lệnh native không ném exception khi lỗi.
+  Nay kiểm tra `$LASTEXITCODE` (kể cả `/setactive` sau khi duplicate power scheme) và exit code của tiến trình
+  gỡ OneDrive; lỗi sẽ báo Warn thay vì Success.
+- **Teams gỡ nhầm tài khoản công ty/trường:** pattern `*Teams*` (gói MSTeams mới dùng chung cá nhân + công ty/trường)
+  chuyển từ Balanced xuống Extreme, kèm cảnh báo trong mô tả và README; Balanced không còn gỡ Teams.
+- **Sai kiểu/đường dẫn 3 tweak** (đối chiếu registry thật trên Windows): `TaskbarEndTask` chuyển xuống
+  `...\Advanced\TaskbarDeveloperSettings`; `MouseSpeed/MouseThreshold1/2` ghi kiểu **String**;
+  `GPU Priority` ghi kiểu **DWord**.
+- **Game Bar Win11 không khớp pattern:** thêm pattern `*XboxGamingOverlay*` (bản hiện tại) bên cạnh `*XboxGameOverlay*` cũ.
+- **Restore Point báo thành công giả:** Windows mặc định chỉ tạo 1 điểm/24h. Nay đối chiếu danh sách restore point
+  trước/sau để xác minh có điểm mới thật; bị bỏ qua sẽ báo Warn rõ ràng.
+- **Restore thiếu một nửa:** scheduled tasks không được bật lại, power plan/fsutil/bcdedit không về trạng thái gốc.
+  Backup nay lưu trạng thái gốc của cả bốn hạng mục này và Restore trả lại tương ứng. OneDrive (Insane) vẫn không tự
+  cài lại được — script báo rõ thay vì im lặng giả vờ.
+- **Apply hai lần làm mất đường về nguyên bản:** backup lần đầu là **baseline**; Restore mặc định luôn về baseline
+  gốc kể cả sau nhiều lần Apply (muốn undo riêng từng lần chạy thì dùng `-Restore -BackupPath <thư mục>`).
+
+### Tests
+- Thêm test hồi quy: `Read-JsonArrayFile` với mảng 0/1/2/3 phần tử, giữ tham số khi elevate (file + in-memory),
+  kiểm tra dữ liệu tweak đã sửa, chọn baseline, và **vòng Apply → Restore thật** trên registry nháp HKCU
+  (bắt được lỗi JSON nếu tái phát). Tổng: 52 test.
+
 ## [1.0.1] - 2026-12-11
 
 ### Fixed
