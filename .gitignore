@@ -1,0 +1,10 @@
+# Runtime backups created by the script — never commit these
+backups/
+Win11Debloat-Backups/
+*.log
+Win11Debloat-Log*.txt
+.write-test
+
+# Screenshot is added manually by the maintainer after first run
+# (uncomment the next line only if you do not want it tracked)
+# docs/screenshot-gui.png

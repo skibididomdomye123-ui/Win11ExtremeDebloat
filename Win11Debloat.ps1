@@ -1,0 +1,1330 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Win11 Extreme Debloat - cong cu debloat va toi uu Windows 11 cuc manh, kieu WinUtil (GUI + CLI).
+
+.DESCRIPTION
+    Go bo ung dung rac (Appx), tat telemetry/quang cao/Copilot/Recall, tat service thua,
+    toi uu gaming (GPU scheduling, Game DVR, mouse accel, power plan) theo 4 preset:
+    Safe < Balanced < Extreme < Insane.
+
+    AN TOAN: truoc khi ap dung (khi khong phai Dry-Run), script tu tao System Restore Point,
+    xuat backup registry (.reg), luu trang thai goc cua service va gia tri registry goc
+    vao thu muc backups\<thoi gian>-<preset>\ de co the Restore lai.
+
+    Cach de nhat: double-click Run-Win11Debloat.bat (tu xin quyen Admin, mo GUI).
+    CLI: .\Win11Debloat.ps1 -Preset Extreme -NoGui
+         .\Win11Debloat.ps1 -Preset Extreme -NoGui -DryRun
+         .\Win11Debloat.ps1 -Restore
+
+.PARAMETER Preset
+    Safe, Balanced, Extreme (mac dinh), Insane. Insane tat ca Windows Update/Defender/Store/Xbox
+    va can xac nhan dac biet (-ForceInsane khi chay khong tuong tac).
+
+.PARAMETER NoGui
+    Chay che do dong lenh (khong hien GUI).
+
+.PARAMETER DryRun
+    Chi in ra se thay doi gi (WOULD ...), khong dung vao he thong, khong can quyen Admin.
+
+.PARAMETER Restore
+    Khoi phuc tu backup gan nhat (hoac -BackupPath chi dinh).
+
+.PARAMETER BackupPath
+    Duong dan thu muc backup cu the khi dung -Restore.
+
+.PARAMETER SkipRestorePoint
+    Bo qua buoc tao System Restore Point (backup registry/service van duoc tao).
+
+.PARAMETER ForceInsane
+    Xac nhan chay preset Insane o che do khong tuong tac (CI/automation).
+
+.PARAMETER SetDnsCloudflare
+    Tuy chon: doi DNS sang Cloudflare 1.1.1.1 / 1.0.0.1 cho cac card mang vat ly dang dung.
+
+.PARAMETER LibraryMode
+    Chi nap dinh nghia ham + du lieu, khong chay main. Dung cho tests (dot-source).
+
+.EXAMPLE
+    .\Win11Debloat.ps1 -Preset Extreme -NoGui -DryRun
+.EXAMPLE
+    .\Win11Debloat.ps1 -Preset Insane -NoGui -ForceInsane
+
+.NOTES
+    Yeu cau: Windows 11, Windows PowerShell 5.1 (mac dinh tren Win11).
+    Author: Win11ExtremeDebloat contributors - MIT License.
+    Khuyen nghi: tao Restore Point thu cong truoc lan chay dau, va luon chay -DryRun truoc.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Safe', 'Balanced', 'Extreme', 'Insane')]
+    [string]$Preset = 'Extreme',
+
+    [switch]$NoGui,
+    [switch]$DryRun,
+    [switch]$Restore,
+    [string]$BackupPath = '',
+    [switch]$SkipRestorePoint,
+    [switch]$ForceInsane,
+    [switch]$SetDnsCloudflare,
+    [switch]$LibraryMode
+)
+
+$Script:ScriptVersion = '1.0.0'
+$Script:PresetLevels = [ordered]@{
+    Safe     = 1
+    Balanced = 2
+    Extreme  = 3
+    Insane   = 4
+}
+$Script:IsDryRun = [bool]$DryRun
+$Script:SkipRestorePointFlag = [bool]$SkipRestorePoint
+$Script:DnsFlag = [bool]$SetDnsCloudflare
+$Script:LogFile = $null
+$Script:GuiLogCallback = $null
+$Script:ScriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+
+# Cac service KHONG BAO GIO duoc dung toi o bat ky preset nao (dung vao la Windows chet).
+$Script:NeverDisableServices = @(
+    'RpcSs', 'RpcEptMapper', 'DcomLaunch', 'PlugPlay', 'Power', 'EventLog',
+    'CryptSvc', 'BrokerInfrastructure', 'SystemEventsBroker',
+    'AppXSvc', 'StateRepository', 'TokenBroker', 'ClipSVC', 'KeyIso', 'VaultSvc', 'SamSs'
+)
+
+# Goi Appx luon duoc BAO VE (xoas nhung cai nay se vo ung dung cua ben thu ba / vo ca Start menu).
+$Script:ProtectedAppxPatterns = @(
+    '*VCLibs*', '*UI.Xaml*', '*NET.Native*', '*WebView2*', '*WindowsAppRuntime*',
+    '*Client.CBS*', '*StartMenuExperienceHost*', '*ShellExperienceHost*',
+    '*SearchHost*', '*TextInputHost*', '*WinUI*', '*PurchaseDialog*',
+    '*Microsoft.UI.Xaml*', '*EdgeWebView*'
+)
+
+function Write-Log {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [ValidateSet('Info', 'Success', 'Warn', 'Error', 'Debug')]
+        [string]$Level = 'Info'
+    )
+    $prefix = '[{0}] [{1}]' -f (Get-Date -Format 'HH:mm:ss'), $Level.ToUpper()
+    $line = "$prefix $Message"
+    switch ($Level) {
+        'Error'   { Write-Host $line -ForegroundColor Red }
+        'Warn'    { Write-Host $line -ForegroundColor Yellow }
+        'Success' { Write-Host $line -ForegroundColor Green }
+        'Debug'   { Write-Host $line -ForegroundColor DarkGray }
+        default   { Write-Host $line }
+    }
+    if ($Script:LogFile) {
+        try { Add-Content -Path $Script:LogFile -Value $line -Encoding UTF8 -ErrorAction Stop }
+        catch { }
+    }
+    if ($Script:GuiLogCallback) {
+        try { & $Script:GuiLogCallback $line } catch { }
+    }
+}
+
+function Initialize-Logging {
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    $name = 'Win11Debloat-Log-{0}.txt' -f (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $Script:LogFile = Join-Path $desktop $name
+    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+    Write-Log "Win11 Extreme Debloat v$($Script:ScriptVersion) - Preset=$Preset DryRun=$([bool]$DryRun) NoGui=$([bool]$NoGui)"
+    Write-Log "Log file: $($Script:LogFile)"
+}
+
+function Test-IsAdmin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Invoke-SelfElevateIfNeeded {
+    # Tra ve $true neu da launch tien trinh elevated moi (tien trinh hien tai nen thoat).
+    if ($LibraryMode -or $Script:IsDryRun) { return $false }
+    if (Test-IsAdmin) { return $false }
+    if (-not $PSCommandPath) {
+        Write-Log 'Can quyen Admin va file .ps1 chay truc tiep. Hay double-click Run-Win11Debloat.bat, hoac mo PowerShell bang quyen Admin roi chay lai.' 'Error'
+        return $false
+    }
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '"{0}"' -f $PSCommandPath)
+    foreach ($key in $PSBoundParameters.Keys) {
+        if ($key -eq 'LibraryMode') { continue }
+        $val = $PSBoundParameters[$key]
+        if ($val -is [switch]) {
+            if ($val.IsPresent) { $argList += "-$key" }
+        }
+        else {
+            $argList += "-$key"
+            $argList += '"{0}"' -f $val
+        }
+    }
+    Write-Log 'Script can quyen Admin - dang mo lai cua so PowerShell moi voi quyen Admin...' 'Warn'
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    try {
+        Start-Process -FilePath $psExe -ArgumentList ($argList -join ' ') -Verb RunAs -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-Log ("Khong mo duoc cua so Admin moi: {0}" -f $_.Exception.Message) 'Error'
+        return $false
+    }
+}
+
+function Get-PresetLevel {
+    param([string]$PresetName)
+    if ($Script:PresetLevels.Contains($PresetName)) { return [int]$Script:PresetLevels[$PresetName] }
+    throw "Preset khong hop le: $PresetName"
+}
+
+# =====================================================================
+# DU LIEU: Appx can go. MinLevel: 1=Safe 2=Balanced 3=Extreme 4=Insane
+# Pattern khop voi PackageFamilyName hoac DisplayName (provisioned).
+# =====================================================================
+$Script:AppxTweaks = @(
+    @{ Pattern = '*BingNews*'; MinLevel = 1; Description = 'Bing News - tin tuc rao vat tren Start/lock screen' }
+    @{ Pattern = '*BingWeather*'; MinLevel = 1; Description = 'Bing Weather - thoi tiet' }
+    @{ Pattern = '*MicrosoftSolitaireCollection*'; MinLevel = 1; Description = 'Microsoft Solitaire Collection - game bai quang cao' }
+    @{ Pattern = '*Clipchamp*'; MinLevel = 1; Description = 'Clipchamp - trinh sua video Microsoft day cai' }
+    @{ Pattern = '*SpotifyMusic*'; MinLevel = 1; Description = 'Spotify stub - ban cai san doi chay duoc qua trinh duyet, khong phai Spotify that' }
+    @{ Pattern = '*TikTok*'; MinLevel = 1; Description = 'TikTok stub cai san (neu co)' }
+    @{ Pattern = '*Disney*'; MinLevel = 1; Description = 'Disney+ stub cai san (neu co)' }
+    @{ Pattern = '*Instagram*'; MinLevel = 1; Description = 'Instagram cai san (neu co)' }
+    @{ Pattern = '*CandyCrush*'; MinLevel = 1; Description = 'Candy Crush Saga cai san' }
+    @{ Pattern = '*GetHelp*'; MinLevel = 1; Description = 'Get Help - ung dung tro giup tu dong' }
+    @{ Pattern = '*FeedbackHub*'; MinLevel = 1; Description = 'Feedback Hub - gui phan hoi cho Microsoft' }
+    @{ Pattern = '*Microsoft.People*'; MinLevel = 1; Description = 'People - danh ba da bi Microsoft khai tu' }
+    @{ Pattern = '*SkypeApp*'; MinLevel = 1; Description = 'Skype (da ngung phat trien, thay bang Teams)' }
+    @{ Pattern = '*Getstarted*'; MinLevel = 1; Description = 'Tips / Get Started - meo lan dau cai Windows' }
+
+    @{ Pattern = '*Teams*'; MinLevel = 2; Description = 'Teams ban ca nhan (consumer) cai san cung Windows - Teams cong ty/cai rieng khong bi anh huong' }
+    @{ Pattern = '*549981C3F5F10*'; MinLevel = 2; Description = 'Cortana - tro ly ao da bi Microsoft khai tu phan lon' }
+    @{ Pattern = '*Microsoft.XboxApp*'; MinLevel = 2; Description = 'Xbox App ban cu (legacy) - ban moi la Microsoft.GamingApp o preset Insane' }
+    @{ Pattern = '*Todos*'; MinLevel = 2; Description = 'Microsoft To Do - ung dung ghi viec (cai lai duoc tu Store neu can)' }
+
+    @{ Pattern = '*Client.WebExperience*'; MinLevel = 3; Description = 'Widgets Board - bang tin tuc/thoi tiet tren taskbar' }
+    @{ Pattern = '*Microsoft.Copilot*'; MinLevel = 3; Description = 'Copilot app cai san cung Windows 11 moi' }
+    @{ Pattern = '*OutlookForWindows*'; MinLevel = 3; Description = 'Outlook moi (Outlook for Windows) - cai lai tu Store neu dung mail cong ty bang Outlook nay' }
+    @{ Pattern = '*PowerAutomateDesktop*'; MinLevel = 3; Description = 'Power Automate Desktop cai san - bo qua muc nay trong GUI neu ban dung automation' }
+    @{ Pattern = '*DevHome*'; MinLevel = 3; Description = 'Dev Home - dashboard cho lap trinh vien (bo qua muc nay neu ban la dev)' }
+    @{ Pattern = '*MixedReality.Portal*'; MinLevel = 3; Description = 'Mixed Reality Portal - khong dung neu khong co HOLOLENS/VR WMR' }
+    @{ Pattern = '*WindowsMaps*'; MinLevel = 3; Description = 'Windows Maps - ban do da bi Microsoft khai tu' }
+    @{ Pattern = '*Wallet*'; MinLevel = 3; Description = 'Microsoft Wallet - vi dang so' }
+    @{ Pattern = '*OneConnect*'; MinLevel = 3; Description = 'Microsoft OneConnect - quan ly ket noi di dong' }
+
+    @{ Pattern = '*Microsoft.GamingApp*'; MinLevel = 4; Description = '[INSANE] Xbox app moi - se mat PC Game Pass' }
+    @{ Pattern = '*Xbox.TCUI*'; MinLevel = 4; Description = '[INSANE] Xbox TCUI - thanh phan giao dien Xbox/Paladium' }
+    @{ Pattern = '*XboxSpeechToTextOverlay*'; MinLevel = 4; Description = '[INSANE] Xbox Speech-to-Text Overlay' }
+    @{ Pattern = '*XboxIdentityProvider*'; MinLevel = 4; Description = '[INSANE] Xbox Identity Provider - dang nhap Xbox' }
+    @{ Pattern = '*XboxGameOverlay*'; MinLevel = 4; Description = '[INSANE] Xbox Game Bar Overlay - mat luon Game Bar' }
+    @{ Pattern = '*WindowsStore*'; MinLevel = 4; Description = '[INSANE] Microsoft Store - khong cai duoc ung dung tu Store nua (can cai lai thu cong neu doi y)' }
+    @{ Pattern = '*StorePurchaseApp*'; MinLevel = 4; Description = '[INSANE] Store Purchase App - xu ly thanh toan/mua ung dung trong Store' }
+    @{ Pattern = '*Windows.Search*'; MinLevel = 4; Description = '[INSANE] Windows Search app - Start menu se khong tim kiem duoc ung dung' }
+    @{ Pattern = '*MicrosoftEdge*'; MinLevel = 4; Description = '[INSANE] Microsoft Edge (provisioned) - WebView2 runtime van duoc BAO VE, khong bi xoa' }
+)
+
+# =====================================================================
+# DU LIEU: Registry tweaks. Category: Privacy | Explorer | Gaming
+# =====================================================================
+$Script:RegistryTweaks = @(
+    # ---- Explorer QoL (Safe) ----
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'HideFileExt'; Value = 0; Type = 'DWord'; MinLevel = 1; Category = 'Explorer'; Description = 'Hien thi duoi file (vd .txt, .exe) trong Explorer' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarEndTask'; Value = 1; Type = 'DWord'; MinLevel = 1; Category = 'Explorer'; Description = 'Cho phep End Task truc tiep tu menu chuot phai tren taskbar (Win11 22H2+)' }
+    @{ Path = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'; Name = '(Default)'; Value = ''; Type = 'String'; MinLevel = 1; Category = 'Explorer'; Description = 'Menu chuot phai Explorer kieu Windows 10 (bo menu rut gon cua Win11)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'Start_TrackProgs'; Value = 0; Type = 'DWord'; MinLevel = 1; Category = 'Explorer'; Description = 'Dung theo doi ung dung hay chay trong Start menu' }
+
+    # ---- Privacy / quang cao (Balanced+) ----
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat telemetry - muc gui du lieu chan doan thap nhat (AllowTelemetry=0)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo'; Name = 'Enabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat Advertising ID - dung theo doi quang cao ca nhan hoa' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy'; Name = 'TailoredExperiencesWithDiagnosticDataEnabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat trai nghiem ca nhan hoa dua tren du lieu chan doan' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name = 'EnableActivityFeed'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat Activity Feed (dong thoi gian hoat dong)' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name = 'PublishUserActivities'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Khong dang hoat dong nguoi dung len may chu Microsoft' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name = 'UploadUserActivities'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Khong tai len du lieu hoat dong' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'; Name = 'TurnOffWindowsCopilot'; Value = 1; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat Windows Copilot bang policy' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'; Name = 'BingSearchEnabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat tim kiem Bing trong Start menu (chi tim trong may)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'SilentInstalledAppsEnabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Khong cho phep tu dong cai ung dung goi y' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'SubscribedContent-310093Enabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat noi dung goi y/thanh phan cai san trong Windows' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'SubscribedContent-338388Enabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat bao goi y tren man hinh khoa' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'RotatingLockScreenEnabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat man hinh khoa xoay vong quang cao (lock screen ads)' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Name = 'DisableWindowsConsumerFeatures'; Value = 1; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat tinh nang tieu dung tu dong cai ung dung goi y' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ShowSyncProviderNotifications'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Explorer'; Description = 'Tat thong bao goi y tu ung dung dong bo (OneDrive...)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarMn'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Explorer'; Description = 'Tat nut Chat/Teams tren taskbar' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search'; Name = 'AllowCortana'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat Cortana bang policy' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'Start_IrisRecommendations'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Explorer'; Description = 'Tat goi y ung dung/tai lieu trong Start menu' }
+
+    # ---- Privacy sau (Extreme) ----
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Name = 'DisableAIDataAnalysis'; Value = 1; Type = 'DWord'; MinLevel = 3; Category = 'Privacy'; Description = 'Tat phan tich du lieu AI - vo hieu hoa Recall chup man hinh (Win11 24H2)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\SearchSettings'; Name = 'IsDynamicSearchBoxEnabled'; Value = 0; Type = 'DWord'; MinLevel = 3; Category = 'Privacy'; Description = 'Tat noi bat tim kiem (search highlights) trong hop tim kiem' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarDa'; Value = 0; Type = 'DWord'; MinLevel = 3; Category = 'Explorer'; Description = 'Tat nut Widgets tren taskbar' }
+
+    # ---- Gaming & hieu nang giao dien ----
+    @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'MenuShowDelay'; Value = '0'; Type = 'String'; MinLevel = 2; Category = 'Gaming'; Description = 'Menu chuot hien ngay lap tuc (MenuShowDelay=0)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize'; Name = 'StartupDelayInMS'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Explorer'; Description = 'Tat tri hoan khoi dong ung dung khi dang nhap' }
+    @{ Path = 'HKCU:\Control Panel\Mouse'; Name = 'MouseSpeed'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'Tat tang toc chuot (Enhance pointer precision) - chuan cho FPS' }
+    @{ Path = 'HKCU:\Control Panel\Mouse'; Name = 'MouseThreshold1'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'Tat tang toc chuot (Threshold1)' }
+    @{ Path = 'HKCU:\Control Panel\Mouse'; Name = 'MouseThreshold2'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'Tat tang toc chuot (Threshold2)' }
+    @{ Path = 'HKCU:\System\GameConfigStore'; Name = 'GameDVR_Enabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'Tat Game DVR ghi hinh nen (giai phong tai GPU/CPU khi choi game)' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; Name = 'AllowGameDVR'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'Chan Game DVR bang policy' }
+    @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'; Name = 'HwSchMode'; Value = 2; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'Bat Hardware-Accelerated GPU Scheduling (HAGS) - can reboot' }
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name = 'SystemResponsiveness'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Gaming'; Description = 'SystemResponsiveness=0 - uu tien CPU cho game thay vi tien trinh nen' }
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name = 'NetworkThrottlingIndex'; Value = '0xFFFFFFFF'; Type = 'DWord'; MinLevel = 3; Category = 'Gaming'; Description = 'Go gioi han bang thong mang cho tien trinh khong phai media (NetworkThrottlingIndex)' }
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name = 'GPU Priority'; Value = '8'; Type = 'String'; MinLevel = 3; Category = 'Gaming'; Description = 'Nang muc uu tien GPU cho task Games' }
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name = 'Scheduling Category'; Value = 'High'; Type = 'String'; MinLevel = 3; Category = 'Gaming'; Description = 'Dat lich task Games muc High' }
+    @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'; Name = 'Priority'; Value = 6; Type = 'DWord'; MinLevel = 3; Category = 'Gaming'; Description = 'Nang muc uu tien CPU cho task Games' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects'; Name = 'VisualFXSetting'; Value = 2; Type = 'DWord'; MinLevel = 3; Category = 'Explorer'; Description = '[EXTREME] Hieu ung hinh anh: Best performance (tat animation trong suot)' }
+    @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Name = 'EnableTransparency'; Value = 0; Type = 'DWord'; MinLevel = 3; Category = 'Explorer'; Description = '[EXTREME] Tat hieu ung trong suot (transparency) taskbar/Start' }
+    @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling'; Name = 'PowerThrottlingOff'; Value = 1; Type = 'DWord'; MinLevel = 3; Category = 'Gaming'; Description = 'Tat Power Throttling - khong giam hieu nang tien trinh nen/game' }
+    @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'ForegroundLockTimeout'; Value = 0; Type = 'DWord'; MinLevel = 3; Category = 'Gaming'; Description = 'Giam do tre khi focus cua so (giuoc hoi khi chuyen cua so)' }
+)
+
+# =====================================================================
+# DU LIEU: Services. Trung ten o nhieu muc = preset cao hon ghi de.
+# =====================================================================
+$Script:ServiceTweaks = @(
+    # Balanced (2)
+    @{ Name = 'DiagTrack'; StartupType = 'Disabled'; MinLevel = 2; Description = 'Connected User Experiences and Telemetry - gui du lieu chuan doan' }
+    @{ Name = 'dmwappushservice'; StartupType = 'Disabled'; MinLevel = 2; Description = 'Device Management Wireless Application Protocol (WAP) Push - khong can thiet' }
+    @{ Name = 'MapsBroker'; StartupType = 'Disabled'; MinLevel = 2; Description = 'Downloaded Maps Manager - tai ban do du phong' }
+    @{ Name = 'RetailDemo'; StartupType = 'Disabled'; MinLevel = 2; Description = 'Retail Demo - che do may trung bay o cua hang' }
+    @{ Name = 'LFsvc'; StartupType = 'Manual'; MinLevel = 2; Description = 'Geolocation Service - dat Manual (ung dung can dinh vi van goi duoc)' }
+
+    # Extreme (3)
+    @{ Name = 'SysMain'; StartupType = 'Disabled'; MinLevel = 3; Description = 'SysMain (Superfetch) - vo ich tren SSD, gay chay dia ngam' }
+    @{ Name = 'WSearch'; StartupType = 'Disabled'; MinLevel = 3; Description = '[EXTREME] Windows Search Indexer - tim kiem trong Explorer cham hon nhung may nhe di dang ke. Bo muc nay trong GUI neu ban tim file nhieu' }
+    @{ Name = 'Fax'; StartupType = 'Disabled'; MinLevel = 3; Description = 'Fax - thoi fax roi' }
+    @{ Name = 'RemoteRegistry'; StartupType = 'Disabled'; MinLevel = 3; Description = 'Remote Registry - chan truy cap registry tu xa' }
+    @{ Name = 'WMPNetworkSvc'; StartupType = 'Disabled'; MinLevel = 3; Description = 'Windows Media Player Network Sharing Service (neu co)' }
+    @{ Name = 'RemoteAccess'; StartupType = 'Disabled'; MinLevel = 3; Description = 'Routing and Remote Access - dich vu mang doanh nghiep, may ca nhan khong can' }
+    @{ Name = 'Spooler'; StartupType = 'Manual'; MinLevel = 3; Description = 'Print Spooler - dat Manual (may in van chay khi can, khoi chay nen luon luc)' }
+    @{ Name = 'BITS'; StartupType = 'Manual'; MinLevel = 3; Description = 'Background Intelligent Transfer Service - Manual (Windows Update van dung duoc khi can)' }
+    @{ Name = 'DoSvc'; StartupType = 'Manual'; MinLevel = 3; Description = 'Delivery Optimization - ngung tai len chia se bang thong cho may khac (P2P update)' }
+    @{ Name = 'WerSvc'; StartupType = 'Manual'; MinLevel = 3; Description = 'Windows Error Reporting Service - Manual' }
+    @{ Name = 'WinRM'; StartupType = 'Manual'; MinLevel = 3; Description = 'Windows Remote Management - Manual, khong mo cong quan ly tu xa mac dinh' }
+    @{ Name = 'CDPSvc'; StartupType = 'Manual'; MinLevel = 3; Description = 'Connected Devices Platform - Manual ( co the mat Clipboard dong bo dam may)' }
+
+    # Insane (4) - ghi de muc Extreme
+    @{ Name = 'Spooler'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Print Spooler - TAT HAN, se khong in duoc' }
+    @{ Name = 'BITS'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] BITS - TAT HAN, Windows Update va nhieu tai nen se hong' }
+    @{ Name = 'wuauserv'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Windows Update - TAT HAN, khong con cap nhat Windows' }
+    @{ Name = 'UsoSvc'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Update Orchestrator Service - TAT HAN, chan cap nhat tu dong' }
+    @{ Name = 'XblAuthManager'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Xbox Live Auth Manager - mat dang nhap Xbox/Game Pass' }
+    @{ Name = 'XblGameSave'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Xbox Live Game Save - mat luu game Xbox tren dam may' }
+    @{ Name = 'XboxNetApiSvc'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Xbox Live Networking Service' }
+    @{ Name = 'XboxGipSvc'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Xbox Accessory Management Service' }
+    @{ Name = 'WinDefend'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Windows Defender Antivirus - TAT HAN (can tat Tamper Protection truoc, xem README)' }
+    @{ Name = 'WdNisSvc'; StartupType = 'Disabled'; MinLevel = 4; Description = '[INSANE] Windows Defender Network Inspection Service' }
+)
+
+# =====================================================================
+# DU LIEU: Scheduled tasks telemetry (Extreme)
+# =====================================================================
+$Script:ScheduledTaskTweaks = @(
+    @{ TaskPath = '\Microsoft\Windows\Application Experience\'; TaskName = 'Microsoft Compatibility Appraiser'; MinLevel = 3; Description = 'Compatibility Appraiser - thu thap du lieu tuong thich nang cap len Microsoft' }
+    @{ TaskPath = '\Microsoft\Windows\Application Experience\'; TaskName = 'DmClient'; MinLevel = 3; Description = 'Device Metadata Retrieval Client (DmClient)' }
+    @{ TaskPath = '\Microsoft\Windows\Customer Experience Improvement Program\'; TaskName = 'Consolidator'; MinLevel = 3; Description = 'CEIP Consolidator - gui du lieu chuong trinh cai thien trai nghiem' }
+    @{ TaskPath = '\Microsoft\Windows\Customer Experience Improvement Program\'; TaskName = 'ProgramDataUpdater'; MinLevel = 3; Description = 'CEIP Program Data Updater' }
+)
+
+# =====================================================================
+# DU LIEU: lenh he thong dac biet (power plan, fsutil, Insane extras)
+# =====================================================================
+$Script:CommandTweaks = @(
+    @{ Id = 'UltimatePerformance'; MinLevel = 1; Category = 'Gaming'; Description = 'Kich hoat goi nguon Ultimate Performance (powercfg)' }
+    @{ Id = 'DisableLastAccess'; MinLevel = 2; Category = 'Gaming'; Description = 'Tat NTFS Last Access Time - giam ghi dia khong can thiet (fsutil)' }
+    @{ Id = 'DisableDynamicTick'; MinLevel = 4; Category = 'Gaming'; Description = '[INSANE] Tat dynamic tick bang bcdedit - hoan tac: bcdedit /deletevalue disabledynamictick' }
+    @{ Id = 'OneDriveUninstall'; MinLevel = 4; Category = 'Privacy'; Description = '[INSANE] Go OneDrive khoi may (OneDriveSetup.exe /uninstall)' }
+    @{ Id = 'DefenderOff'; MinLevel = 4; Category = 'Privacy'; Description = '[INSANE] Tat realtime monitoring cua Defender (can tat Tamper Protection truoc)' }
+)
+
+function Test-IsProtectedAppx {
+    param(
+        [string]$FamilyName = '',
+        [string]$DisplayName = '',
+        [string]$PackageName = ''
+    )
+    foreach ($pattern in $Script:ProtectedAppxPatterns) {
+        if (($FamilyName -like $pattern) -or ($DisplayName -like $pattern) -or ($PackageName -like $pattern)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Resolve-PresetSelection {
+    param([string]$PresetName)
+    $level = Get-PresetLevel -PresetName $PresetName
+
+    $appx = @($Script:AppxTweaks | Where-Object { $_.MinLevel -le $level })
+
+    # Registry: trung Path+Name -> muc cao nhat thang
+    $regGroups = @($Script:RegistryTweaks | Where-Object { $_.MinLevel -le $level } |
+        Group-Object -Property { "$($_.Path)|$($_.Name)" })
+    $registry = @()
+    foreach ($g in $regGroups) {
+        $registry += ($g.Group | Sort-Object -Property MinLevel -Descending | Select-Object -First 1)
+    }
+
+    # Services: trung Name -> muc cao nhat thang (vd Spooler Extreme=Manual, Insane=Disabled)
+    $svcGroups = @($Script:ServiceTweaks | Where-Object { $_.MinLevel -le $level } |
+        Group-Object -Property { $_.Name })
+    $services = @()
+    foreach ($g in $svcGroups) {
+        $services += ($g.Group | Sort-Object -Property MinLevel -Descending | Select-Object -First 1)
+    }
+
+    $tasks = @($Script:ScheduledTaskTweaks | Where-Object { $_.MinLevel -le $level })
+    $commands = @($Script:CommandTweaks | Where-Object { $_.MinLevel -le $level })
+
+    return @{
+        Appx = $appx
+        Registry = @($registry | Sort-Object -Property Path, Name)
+        Services = @($services | Sort-Object -Property Name)
+        ScheduledTasks = $tasks
+        Commands = $commands
+    }
+}
+
+function ConvertTo-RegistryValue {
+    param($Value, [string]$Type)
+    if ($Type -eq 'DWord' -and $Value -is [string] -and $Value.StartsWith('0x')) {
+        $u = [Convert]::ToUInt32($Value.Substring(2), 16)
+        return [int32]$u
+    }
+    if ($Type -eq 'DWord') { return [int]$Value }
+    return [string]$Value
+}
+
+function Set-RegistryValueSafe {
+    param([string]$Path, [string]$Name, $Value, [string]$Type)
+    if (-not (Test-Path -Path $Path)) {
+        New-Item -Path $Path -Force | Out-Null
+    }
+    $converted = ConvertTo-RegistryValue -Value $Value -Type $Type
+    # New-ItemProperty -Force ghi de va dat dung kieu du lieu. Name '(Default)' duoc xu ly dac biet.
+    New-ItemProperty -Path $Path -Name $Name -Value $converted -PropertyType $Type -Force -ErrorAction Stop | Out-Null
+}
+
+function Remove-RegistryValueSafe {
+    param([string]$Path, [string]$Name)
+    if (Test-Path -Path $Path) {
+        $exists = Get-ItemProperty -Path $Path -ErrorAction SilentlyContinue
+        if ($null -ne $exists -and ($exists.PSObject.Properties.Name -contains $Name)) {
+            Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
+        }
+    }
+}
+
+function Get-BackupRoot {
+    $candidates = @(
+        (Join-Path $Script:ScriptRootPath 'backups'),
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Win11Debloat-Backups')
+    )
+    foreach ($cand in $candidates) {
+        try {
+            if (-not (Test-Path -Path $cand)) { New-Item -ItemType Directory -Path $cand -Force | Out-Null }
+            $probe = Join-Path $cand '.write-test'
+            New-Item -ItemType File -Path $probe -Force | Out-Null
+            Remove-Item -Path $probe -Force -ErrorAction Stop
+            return $cand
+        }
+        catch { continue }
+    }
+    throw 'Khong tim duoc thu muc chua backup kha dung (thu muc script va Desktop deu khong ghi duoc).'
+}
+
+function Get-LatestBackup {
+    try { $root = Get-BackupRoot } catch { return $null }
+    $dirs = @(Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName 'manifest.json') } |
+        Sort-Object -Property LastWriteTime -Descending)
+    if ($dirs.Count -gt 0) { return $dirs[0].FullName }
+    return $null
+}
+
+function New-RestorePoint {
+    param([string]$PresetName)
+    $desc = 'Win11Debloat-{0}-{1}' -f $PresetName, (Get-Date -Format 'yyyy-MM-dd HHmmss')
+    Write-Log "Dang tao System Restore Point: $desc"
+    try {
+        Checkpoint-Computer -Description $desc -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+        Write-Log 'Da tao Restore Point thanh cong.' 'Success'
+    }
+    catch {
+        Write-Log ("KHONG tao duoc Restore Point: {0}" -f $_.Exception.Message) 'Error'
+        Write-Log 'Co the System Protection dang tat. Bat thu cong: vao System Properties > System Protection > bat o dia C: roi chay lai. Script van tiep tuc voi backup registry/service ben duoi - nhung hay CAN NHAC truoc khi chay that.' 'Warn'
+    }
+}
+
+function New-BackupSet {
+    param(
+        [hashtable]$Selection,
+        [string]$PresetName
+    )
+    if ($Script:IsDryRun) { return $null }
+    $root = Get-BackupRoot
+    $folderName = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PresetName
+    $dir = Join-Path $root $folderName
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    Write-Log "Tao thu muc backup: $dir"
+
+    $manifest = [ordered]@{
+        Tool = 'Win11ExtremeDebloat'
+        Version = $Script:ScriptVersion
+        Preset = $PresetName
+        CreatedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        ComputerName = $env:COMPUTERNAME
+        UserName = $env:USERNAME
+        DryRun = $false
+    }
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $dir 'manifest.json') -Encoding UTF8
+
+    # --- Luu gia tri registry goc + export .reg theo tung Path ---
+    $regOriginal = @()
+    $distinctPaths = @($Selection.Registry | Select-Object -ExpandProperty Path -Unique)
+    foreach ($p in $distinctPaths) {
+        $regNative = $p -replace '^HKLM:\\', 'HKLM\' -replace '^HKCU:\\', 'HKCU\'
+        $fileName = (($regNative -replace '[^A-Za-z0-9]', '_').Trim('_')) + '.reg'
+        try {
+            $lines = & reg.exe export $regNative (Join-Path $dir $fileName) /y 2>&1
+            if ($LASTEXITCODE -ne 0) { Write-Log "Reg export that bai (path co the chua ton tai): $p" 'Debug' }
+        }
+        catch { Write-Log ("Reg export loi {0}: {1}" -f $p, $_.Exception.Message) 'Debug' }
+    }
+    $seenReg = @{}
+    foreach ($entry in $Selection.Registry) {
+        $key = "$($entry.Path)|$($entry.Name)"
+        if ($seenReg.ContainsKey($key)) { continue }
+        $seenReg[$key] = $true
+        $rec = @{ Path = $entry.Path; Name = $entry.Name; Type = $entry.Type; Existed = $false; Value = $null }
+        if (Test-Path -Path $entry.Path) {
+            $props = Get-ItemProperty -Path $entry.Path -ErrorAction SilentlyContinue
+            if ($null -ne $props -and ($props.PSObject.Properties.Name -contains $entry.Name)) {
+                $rec.Existed = $true
+                $rec.Value = [string]$props.$($entry.Name)
+            }
+        }
+        $regOriginal += $rec
+    }
+    $regOriginal | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $dir 'registry-original-values.json') -Encoding UTF8
+
+    # --- Luu trang thai goc cua service ---
+    $svcBackup = @()
+    foreach ($svc in $Selection.Services) {
+        $cim = Get-CimInstance -ClassName Win32_Service -Filter "Name='$($svc.Name)'" -ErrorAction SilentlyContinue
+        if ($cim) {
+            $svcBackup += @{ Name = $svc.Name; Existed = $true; StartMode = [string]$cim.StartMode; State = [string]$cim.State }
+        }
+        else {
+            $svcBackup += @{ Name = $svc.Name; Existed = $false; StartMode = $null; State = $null }
+        }
+    }
+    $svcBackup | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $dir 'services-backup.json') -Encoding UTF8
+
+    # --- Luu DNS goc (chi khi se doi DNS) ---
+    if ($Script:DnsFlag) {
+        try {
+            $dnsBackup = @(Get-NetAdapter -Physical -ErrorAction Stop | ForEach-Object {
+                $cfg = Get-DnsClientServerAddress -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
+                @{ InterfaceAlias = $_.Name; InterfaceIndex = $_.InterfaceIndex; ServerAddresses = @($cfg.ServerAddresses) }
+            })
+            $dnsBackup | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $dir 'dns-backup.json') -Encoding UTF8
+        }
+        catch { Write-Log ("Khong luu duoc DNS goc: {0}" -f $_.Exception.Message) 'Warn' }
+    }
+
+    # --- Luu danh sach Appx truoc khi go (de doi chieu) ---
+    try {
+        $all = Get-AppxPackage -AllUsers -ErrorAction Stop
+    }
+    catch {
+        $all = Get-AppxPackage -ErrorAction SilentlyContinue
+    }
+    @($all | Select-Object Name, PackageFamilyName, PackageFullName, NonRemovable, Version) |
+        ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $dir 'appx-before.json') -Encoding UTF8
+
+    '[]' | Set-Content -Path (Join-Path $dir 'removed-appx.json') -Encoding UTF8
+    Write-Log 'Da luu backup registry + service + Appx.' 'Success'
+    return $dir
+}
+
+function Save-RemovedAppx {
+    param([string]$BackupDir, [array]$Removed)
+    if (-not $BackupDir -or $Removed.Count -eq 0) { return }
+    $path = Join-Path $BackupDir 'removed-appx.json'
+    $existing = @()
+    if (Test-Path $path) {
+        try { $existing = @(Get-Content -Path $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { $existing = @() }
+    }
+    $merged = @($existing) + @($Removed)
+    $merged | ConvertTo-Json -Depth 5 | Set-Content -Path $path -Encoding UTF8
+}
+
+function Invoke-AppxRemoval {
+    param(
+        [hashtable]$Selection,
+        [string]$BackupDir
+    )
+    Write-Log '--- Debloat Appx ---'
+    $removed = @()
+
+    $installed = @()
+    try { $installed = @(Get-AppxPackage -AllUsers -ErrorAction Stop) }
+    catch {
+        Write-Log 'Khong lay duoc Appx -AllUsers (can Admin) - thu danh sach user hien tai.' 'Warn'
+        $installed = @(Get-AppxPackage -ErrorAction SilentlyContinue)
+    }
+    $provisioned = @()
+    try { $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop) }
+    catch { Write-Log 'Khong lay duoc danh sach Appx provisioned (can Admin + Intune khong khoa). Bo qua phan provisioned, chi go ban da cai.' 'Debug' }
+
+    foreach ($item in $Selection.Appx) {
+        $pattern = $item.Pattern
+        $matchedInstalled = @($installed | Where-Object {
+            ($_.PackageFamilyName -like $pattern) -or ($_.Name -like $pattern)
+        })
+        $matchedProv = @($provisioned | Where-Object {
+            ($_.DisplayName -like $pattern) -or ($_.PackageName -like $pattern)
+        })
+
+        if ($matchedInstalled.Count -eq 0 -and $matchedProv.Count -eq 0) {
+            Write-Log "Appx khong co tren may (bo qua): $pattern - $($item.Description)" 'Debug'
+            continue
+        }
+
+        foreach ($pkg in $matchedInstalled) {
+            if (Test-IsProtectedAppx -FamilyName $pkg.PackageFamilyName -DisplayName $pkg.Name) {
+                Write-Log "BO QUA Appx duoc bao ve: $($pkg.PackageFamilyName)" 'Warn'
+                continue
+            }
+            if ($pkg.NonRemovable) {
+                Write-Log "BO QUA Appx khong go duoc (NonRemovable): $($pkg.PackageFamilyName)" 'Warn'
+                continue
+            }
+            if ($Script:IsDryRun) {
+                Write-Log "WOULD REMOVE Appx: $($pkg.PackageFullName) | $($item.Description)"
+            }
+            else {
+                try {
+                    Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction Stop
+                    Write-Log "Da go Appx: $($pkg.Name)" 'Success'
+                    $removed += @{ Name = [string]$pkg.Name; PackageFamilyName = [string]$pkg.PackageFamilyName; PackageFullName = [string]$pkg.PackageFullName; Pattern = $pattern }
+                }
+                catch { Write-Log ("Go Appx that bai {0}: {1}" -f $pkg.PackageFamilyName, $_.Exception.Message) 'Warn' }
+            }
+        }
+
+        foreach ($prov in $matchedProv) {
+            if (Test-IsProtectedAppx -DisplayName $prov.DisplayName -PackageName $prov.PackageName) {
+                Write-Log "BO QUA provisioned duoc bao ve: $($prov.PackageName)" 'Warn'
+                continue
+            }
+            if ($Script:IsDryRun) {
+                Write-Log "WOULD REMOVE provisioned Appx: $($prov.PackageName)"
+            }
+            else {
+                try {
+                    Remove-ProvisionedAppxPackage -Online -PackageName $prov.PackageName -ErrorAction Stop | Out-Null
+                    Write-Log "Da go provisioned Appx: $($prov.DisplayName)" 'Success'
+                    $removed += @{ Name = [string]$prov.DisplayName; PackageFamilyName = [string]$prov.PackageName; PackageFullName = [string]$prov.PackageName; Pattern = $pattern }
+                }
+                catch { Write-Log ("Go provisioned that bai {0}: {1}" -f $prov.PackageName, $_.Exception.Message) 'Warn' }
+            }
+        }
+    }
+
+    if (-not $Script:IsDryRun) { Save-RemovedAppx -BackupDir $BackupDir -Removed $removed }
+    return $removed
+}
+
+function Invoke-RegistryTweaksApply {
+    param([hashtable]$Selection)
+    Write-Log '--- Registry tweaks ---'
+    foreach ($entry in $Selection.Registry) {
+        $target = "$($entry.Path)\$($entry.Name)"
+        if ($Script:IsDryRun) {
+            Write-Log "WOULD SET $target = $($entry.Value) [$($entry.Type)] | $($entry.Description)"
+        }
+        else {
+            try {
+                Set-RegistryValueSafe -Path $entry.Path -Name $entry.Name -Value $entry.Value -Type $entry.Type
+                Write-Log "Da set: $target = $($entry.Value) | $($entry.Description)" 'Success'
+            }
+            catch { Write-Log ("Set registry that bai {0}: {1}" -f $target, $_.Exception.Message) 'Warn' }
+        }
+    }
+}
+
+function Invoke-ServiceTweaksApply {
+    param([hashtable]$Selection)
+    Write-Log '--- Services ---'
+    foreach ($svc in $Selection.Services) {
+        if ($Script:NeverDisableServices -contains $svc.Name) {
+            Write-Log "AN TOAN CHAN: khong bao gio dung toi service cot loi: $($svc.Name)" 'Error'
+            continue
+        }
+        if ($Script:IsDryRun) {
+            Write-Log "WOULD SET SERVICE $($svc.Name) StartupType=$($svc.StartupType) | $($svc.Description)"
+            continue
+        }
+        $existing = Get-Service -Name $svc.Name -ErrorAction SilentlyContinue
+        if (-not $existing) {
+            Write-Log "Service khong ton tai tren may nay (bo qua): $($svc.Name)" 'Debug'
+            continue
+        }
+        try {
+            Set-Service -Name $svc.Name -StartupType $svc.StartupType -ErrorAction Stop
+            if ($svc.StartupType -eq 'Disabled' -and $existing.Status -eq 'Running') {
+                try { Stop-Service -Name $svc.Name -Force -ErrorAction Stop } catch { }
+            }
+            Write-Log "Da set service $($svc.Name) = $($svc.StartupType) | $($svc.Description)" 'Success'
+        }
+        catch {
+            # Du phong bang sc.exe khi Set-Service bi chan
+            $scMap = @{ Disabled = 'disabled'; Manual = 'demand'; Automatic = 'auto' }
+            try {
+                & sc.exe config $svc.Name start= $scMap[$svc.StartupType] | Out-Null
+                Write-Log "Da set service (sc.exe) $($svc.Name) = $($svc.StartupType)" 'Success'
+            }
+            catch { Write-Log ("Set service that bai {0}: {1}" -f $svc.Name, $_.Exception.Message) 'Warn' }
+        }
+    }
+}
+
+function Invoke-ScheduledTaskTweaksApply {
+    param([hashtable]$Selection)
+    Write-Log '--- Scheduled tasks (telemetry) ---'
+    foreach ($task in $Selection.ScheduledTasks) {
+        $full = "$($task.TaskPath)$($task.TaskName)"
+        if ($Script:IsDryRun) {
+            Write-Log "WOULD DISABLE TASK: $full | $($task.Description)"
+            continue
+        }
+        try {
+            $found = Get-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop
+            Disable-ScheduledTask -InputObject $found -Confirm:$false -ErrorAction Stop | Out-Null
+            Write-Log "Da tat task: $full" 'Success'
+        }
+        catch { Write-Log "Task khong ton tai hoac khong tat duoc (bo qua): $full" 'Debug' }
+    }
+}
+
+function Invoke-CommandTweaksApply {
+    param([hashtable]$Selection)
+    Write-Log '--- Lenh he thong dac biet ---'
+    foreach ($cmd in $Selection.Commands) {
+        switch ($cmd.Id) {
+            'UltimatePerformance' {
+                if ($Script:IsDryRun) {
+                    Write-Log 'WOULD RUN: powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 (Ultimate Performance) roi setactive'
+                }
+                else {
+                    try {
+                        $out = & powercfg.exe -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2>&1
+                        $text = ($out | Out-String)
+                        $m = [regex]::Match($text, '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+                        $guid = if ($m.Success) { $m.Value } else { 'e9a42b02-d5df-448d-aa00-03f14749eb61' }
+                        & powercfg.exe /setactive $guid | Out-Null
+                        Write-Log "Da kich hoat Ultimate Performance ($guid)" 'Success'
+                    }
+                    catch { Write-Log ("Kich hoat Ultimate Performance that bai: {0}" -f $_.Exception.Message) 'Warn' }
+                }
+            }
+            'DisableLastAccess' {
+                if ($Script:IsDryRun) {
+                    Write-Log 'WOULD RUN: fsutil behavior set disablelastaccess 1'
+                }
+                else {
+                    try {
+                        $o = & fsutil.exe behavior set disablelastaccess 1 2>&1
+                        Write-Log "fsutil disablelastaccess: $o" 'Success'
+                    }
+                    catch { Write-Log ("fsutil that bai: {0}" -f $_.Exception.Message) 'Warn' }
+                }
+            }
+            'DisableDynamicTick' {
+                if ($Script:IsDryRun) {
+                    Write-Log 'WOULD RUN: bcdedit /set disabledynamictick yes'
+                }
+                else {
+                    try {
+                        & bcdedit.exe /set disabledynamictick yes | Out-Null
+                        Write-Log 'Da tat dynamic tick (can reboot). Hoan tac: bcdedit /deletevalue disabledynamictick' 'Success'
+                    }
+                    catch { Write-Log ("bcdedit that bai: {0}" -f $_.Exception.Message) 'Warn' }
+                }
+            }
+            'OneDriveUninstall' {
+                if ($Script:IsDryRun) {
+                    Write-Log 'WOULD RUN: OneDriveSetup.exe /uninstall (neu co)'
+                }
+                else {
+                    $setup = $null
+                    foreach ($cand in @("$env:SystemRoot\SysWOW64\OneDriveSetup.exe", "$env:SystemRoot\System32\OneDriveSetup.exe")) {
+                        if (Test-Path $cand) { $setup = $cand; break }
+                    }
+                    if ($setup) {
+                        try {
+                            Start-Process -FilePath $setup -ArgumentList '/uninstall' -Wait -NoNewWindow -ErrorAction Stop
+                            Write-Log 'Da go OneDrive. Thu muc con sot lai co the xoa thu cong trong %USERPROFILE%\OneDrive.' 'Success'
+                        }
+                        catch { Write-Log ("Go OneDrive that bai: {0}" -f $_.Exception.Message) 'Warn' }
+                    }
+                    else { Write-Log 'Khong tim thay OneDriveSetup.exe - OneDrive co the da duoc go.' 'Warn' }
+                }
+            }
+            'DefenderOff' {
+                if ($Script:IsDryRun) {
+                    Write-Log 'WOULD RUN (INSANE): Set-MpPreference -DisableRealtimeMonitoring $true - LUU Y can tat Tamper Protection truoc trong Windows Security.'
+                }
+                else {
+                    Write-Log 'INSANE: dang thu tat Defender realtime. Neu that bai, hay vao Windows Security > Virus & threat protection > Manage settings > tat Tamper Protection roi chay lai.' 'Warn'
+                    try {
+                        Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                        Write-Log 'Da tat Defender realtime monitoring.' 'Success'
+                    }
+                    catch { Write-Log ("Khong tat duoc Defender (Tamper Protection dang bat la nguyen nhan thuong gap): {0}" -f $_.Exception.Message) 'Error' }
+                }
+            }
+            default {
+                if ($Script:IsDryRun) { Write-Log "WOULD RUN command: $($cmd.Id) | $($cmd.Description)" }
+            }
+        }
+    }
+}
+
+function Invoke-OptionalDnsApply {
+    if (-not $Script:DnsFlag) { return }
+    Write-Log '--- DNS Cloudflare (tuy chon duoc tick) ---'
+    if ($Script:IsDryRun) {
+        Write-Log 'WOULD SET DNS 1.1.1.1 / 1.0.0.1 cho cac card mang vat ly dang dung.'
+        return
+    }
+    try {
+        $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+        foreach ($ad in $adapters) {
+            try {
+                Set-DnsClientServerAddress -InterfaceIndex $ad.InterfaceIndex -ServerAddresses @('1.1.1.1', '1.0.0.1') -ErrorAction Stop
+                Write-Log "Da doi DNS Cloudflare cho: $($ad.Name)" 'Success'
+            }
+            catch { Write-Log ("Doi DNS that bai {0}: {1}" -f $ad.Name, $_.Exception.Message) 'Warn' }
+        }
+    }
+    catch { Write-Log ("Khong doi duoc DNS: {0}" -f $_.Exception.Message) 'Warn' }
+}
+
+function Invoke-DebloatRun {
+    param(
+        [hashtable]$Selection,
+        [string]$PresetName
+    )
+    Write-Log ("===== BAT DAU Debloat preset {0} (Appx={1}, Registry={2}, Services={3}, Tasks={4}, Commands={5}) =====" -f
+        $PresetName, $Selection.Appx.Count, $Selection.Registry.Count, $Selection.Services.Count, $Selection.ScheduledTasks.Count, $Selection.Commands.Count)
+
+    $backupDir = $null
+    if (-not $Script:IsDryRun) {
+        $backupDir = New-BackupSet -Selection $Selection -PresetName $PresetName
+        if (-not $Script:SkipRestorePointFlag) { New-RestorePoint -PresetName $PresetName }
+    }
+    else {
+        Write-Log 'CHE DO DRY-RUN: chi xem truoc, khong thay doi gi ca.' 'Warn'
+    }
+
+    Invoke-AppxRemoval -Selection $Selection -BackupDir $backupDir | Out-Null
+    Invoke-RegistryTweaksApply -Selection $Selection
+    Invoke-ServiceTweaksApply -Selection $Selection
+    Invoke-ScheduledTaskTweaksApply -Selection $Selection
+    Invoke-CommandTweaksApply -Selection $Selection
+    Invoke-OptionalDnsApply
+
+    Write-Log '===== HOAN TAT =====' 'Success'
+    if ($Script:IsDryRun) {
+        Write-Log 'Day la Dry-Run. Chay lai khong co -DryRun de ap dung that.'
+    }
+    else {
+        Write-Log "Backup nam o: $backupDir"
+        Write-Log 'HOI PHUC: mo lai GUI va nhan nut Restore, hoac chay: .\Win11Debloat.ps1 -Restore' 'Success'
+        Write-Log 'Can khoi dong lai may de nhieu thay doi co hieu luc (HAGS, power plan, registry).' 'Warn'
+    }
+    return $backupDir
+}
+
+function New-AppxRestoreScript {
+    param(
+        [string]$BackupDir,
+        [array]$Removed
+    )
+    $lines = @(
+        '# Win11ExtremeDebloat - Restore Appx (file tu dong sinh khi Restore)',
+        '# Chay bang PowerShell quyen Admin: .\Restore-Appx.ps1',
+        '# Luu y: winget se thu cai lai theo ten ung dung tu Microsoft Store.',
+        '# Neu app nao khong tim thay, cai thu cong tu Microsoft Store (tim theo ten ben duoi).',
+        '$apps = @('
+    )
+    foreach ($r in $Removed) {
+        $safeName = ([string]$r.Name) -replace "'", "''"
+        $lines += "    '$safeName'  # $($r.PackageFamilyName)"
+    }
+    $lines += ')'
+    $lines += 'foreach ($app in $apps) {'
+    $lines += '    Write-Host "Dang thu cai lai: $app"'
+    $lines += '    winget install --name $app --source msstore --accept-package-agreements --accept-source-agreements'
+    $lines += '}'
+    $lines += 'Write-Host "Xong. Mot so app co the can cai thu cong tu Microsoft Store."'
+    Set-Content -Path (Join-Path $BackupDir 'Restore-Appx.ps1') -Value $lines -Encoding UTF8
+}
+
+function Restore-Backup {
+    param([Parameter(Mandatory = $true)][string]$BackupPath)
+    Write-Log "===== RESTORE tu backup: $BackupPath ====="
+    if ($Script:IsDryRun) { Write-Log 'CHE DO DRY-RUN: chi xem truoc qua trinh restore.' 'Warn' }
+
+    # 1) Registry .reg imports
+    $regFiles = @(Get-ChildItem -Path $BackupPath -Filter '*.reg' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $regFiles) {
+        if ($Script:IsDryRun) {
+            Write-Log "WOULD IMPORT registry backup: $($f.Name)"
+        }
+        else {
+            try {
+                & reg.exe import $f.FullName | Out-Null
+                if ($LASTEXITCODE -eq 0) { Write-Log "Da import: $($f.Name)" 'Success' }
+                else { Write-Log "Import registry that bai (exit $LASTEXITCODE): $($f.Name)" 'Warn' }
+            }
+            catch { Write-Log ("Import registry loi {0}: {1}" -f $f.Name, $_.Exception.Message) 'Warn' }
+        }
+    }
+
+    # 2) Xoa registry value khong ton tai truoc do / dat lai gia tri goc
+    $regPath = Join-Path $BackupPath 'registry-original-values.json'
+    if (Test-Path $regPath) {
+        $records = @(Get-Content -Path $regPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        foreach ($rec in $records) {
+            if ($Script:IsDryRun) {
+                if ($rec.Existed) { Write-Log "WOULD RESTORE registry $($rec.Path)\$($rec.Name) = $($rec.Value)" }
+                else { Write-Log "WOULD REMOVE registry value $($rec.Path)\$($rec.Name) (truoc do khong ton tai)" }
+            }
+            else {
+                try {
+                    if ($rec.Existed) {
+                        Set-RegistryValueSafe -Path $rec.Path -Name $rec.Name -Value $rec.Value -Type $rec.Type
+                    }
+                    else {
+                        Remove-RegistryValueSafe -Path $rec.Path -Name $rec.Name
+                    }
+                }
+                catch { Write-Log ("Restore registry that bai {0}\{1}: {2}" -f $rec.Path, $rec.Name, $_.Exception.Message) 'Warn' }
+            }
+        }
+    }
+
+    # 3) Services ve StartMode goc
+    $svcPath = Join-Path $BackupPath 'services-backup.json'
+    if (Test-Path $svcPath) {
+        $svcRecords = @(Get-Content -Path $svcPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        $map = @{ Auto = 'Automatic'; Automatic = 'Automatic'; Manual = 'Manual'; Disabled = 'Disabled'; Demand = 'Manual' }
+        foreach ($rec in $svcRecords) {
+            if (-not $rec.Existed) { continue }
+            $target = $map[[string]$rec.StartMode]
+            if (-not $target) { continue }
+            if ($Script:NeverDisableServices -contains $rec.Name -and $target -eq 'Disabled') { continue }
+            if ($Script:IsDryRun) {
+                Write-Log "WOULD RESTORE SERVICE $($rec.Name) StartupType=$target"
+            }
+            else {
+                try {
+                    Set-Service -Name $rec.Name -StartupType $target -ErrorAction Stop
+                    if ($target -ne 'Disabled' -and $rec.State -eq 'Running') {
+                        Start-Service -Name $rec.Name -ErrorAction SilentlyContinue
+                    }
+                    Write-Log "Da khoi phuc service $($rec.Name) = $target" 'Success'
+                }
+                catch { Write-Log ("Khoi phuc service that bai {0}: {1}" -f $rec.Name, $_.Exception.Message) 'Warn' }
+            }
+        }
+    }
+
+    # 4) DNS goc
+    $dnsPath = Join-Path $BackupPath 'dns-backup.json'
+    if ((Test-Path $dnsPath) -and (-not $Script:IsDryRun)) {
+        try {
+            $dnsRecords = @(Get-Content -Path $dnsPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+            foreach ($rec in $dnsRecords) {
+                $idx = [int]$rec.InterfaceIndex
+                $addrs = @($rec.ServerAddresses | Where-Object { $_ })
+                if ($addrs.Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses $addrs -ErrorAction SilentlyContinue
+                    Write-Log "Da khoi phuc DNS cho InterfaceIndex $idx" 'Success'
+                }
+            }
+        }
+        catch { Write-Log ("Khoi phuc DNS loi: {0}" -f $_.Exception.Message) 'Warn' }
+    }
+    elseif (Test-Path $dnsPath) {
+        Write-Log 'WOULD RESTORE DNS goc cho cac card mang da luu.'
+    }
+
+    # 5) Appx: sinh script cai lai (best-effort, noi ro gioi han)
+    $removedPath = Join-Path $BackupPath 'removed-appx.json'
+    $removed = @()
+    if (Test-Path $removedPath) {
+        try { $removed = @(Get-Content -Path $removedPath -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { $removed = @() }
+    }
+    New-AppxRestoreScript -BackupDir $BackupPath -Removed $removed
+    Write-Log "Da sinh script cai lai Appx: $(Join-Path $BackupPath 'Restore-Appx.ps1') ($($removed.Count) app da go)"
+    Write-Log 'Luu y: Appx khong tu khoi phuc 100% bang script. Neu can khoi phuc tuyet doi, dung System Restore (rstrui.exe) va chon moc Win11Debloat gan nhat truoc khi chay.' 'Warn'
+    Write-Log '===== RESTORE HOAN TAT - nen khoi dong lai may =====' 'Success'
+}
+
+# =====================================================================
+# GUI (WinForms) - kieu WinUtil: tab + checkbox + Apply/Restore
+# =====================================================================
+$Script:Gui = $null
+$Script:GuiDataAppx = @()
+$Script:GuiDataRegistry = @()
+$Script:GuiDataServices = @()
+$Script:GuiDataGaming = @()
+
+function Get-CheckedData {
+    param(
+        [System.Windows.Forms.CheckedListBox]$List,
+        [array]$Data
+    )
+    $result = @()
+    for ($i = 0; $i -lt $List.Items.Count; $i++) {
+        if ($List.GetItemChecked($i) -and $i -lt $Data.Count) {
+            $result += $Data[$i]
+        }
+    }
+    return $result
+}
+
+function Refresh-GuiLists {
+    $gui = $Script:Gui
+    if (-not $gui) { return }
+    $presetName = [string]$gui.ComboPreset.SelectedItem
+    $level = Get-PresetLevel -PresetName $presetName
+
+    $gui.ListAppx.Items.Clear()
+    $Script:GuiDataAppx = @($Script:AppxTweaks)
+    for ($i = 0; $i -lt $Script:GuiDataAppx.Count; $i++) {
+        $it = $Script:GuiDataAppx[$i]
+        [void]$gui.ListAppx.Items.Add("[$($it.MinLevel)] $($it.Pattern) - $($it.Description)")
+        if ($it.MinLevel -le $level) { $gui.ListAppx.SetItemChecked($i, $true) }
+    }
+
+    $gui.ListRegistry.Items.Clear()
+    $Script:GuiDataRegistry = @($Script:RegistryTweaks | Where-Object { $_.Category -ne 'Gaming' })
+    for ($i = 0; $i -lt $Script:GuiDataRegistry.Count; $i++) {
+        $it = $Script:GuiDataRegistry[$i]
+        [void]$gui.ListRegistry.Items.Add("[$($it.MinLevel)] [$($it.Category)] $($it.Name) - $($it.Description)")
+        if ($it.MinLevel -le $level) { $gui.ListRegistry.SetItemChecked($i, $true) }
+    }
+
+    $gui.ListServices.Items.Clear()
+    $resolved = Resolve-PresetSelection -PresetName $presetName
+    $Script:GuiDataServices = @($resolved.Services)
+    for ($i = 0; $i -lt $Script:GuiDataServices.Count; $i++) {
+        $it = $Script:GuiDataServices[$i]
+        [void]$gui.ListServices.Items.Add("$($it.Name) = $($it.StartupType) - $($it.Description)")
+        $gui.ListServices.SetItemChecked($i, $true)
+    }
+
+    $gui.ListGaming.Items.Clear()
+    $gamingData = @()
+    foreach ($it in ($Script:RegistryTweaks | Where-Object { $_.Category -eq 'Gaming' })) {
+        $gamingData += @{ Kind = 'Registry'; Item = $it }
+    }
+    foreach ($it in $Script:CommandTweaks) {
+        $gamingData += @{ Kind = 'Command'; Item = $it }
+    }
+    $Script:GuiDataGaming = @($gamingData)
+    for ($i = 0; $i -lt $Script:GuiDataGaming.Count; $i++) {
+        $it = $Script:GuiDataGaming[$i].Item
+        $kind = $Script:GuiDataGaming[$i].Kind
+        [void]$gui.ListGaming.Items.Add("[$($it.MinLevel)] [$kind] $($it.Description)")
+        if ($it.MinLevel -le $level) { $gui.ListGaming.SetItemChecked($i, $true) }
+    }
+}
+
+function Invoke-GuiApply {
+    $gui = $Script:Gui
+    $presetName = [string]$gui.ComboPreset.SelectedItem
+    $level = Get-PresetLevel -PresetName $presetName
+
+    $Script:IsDryRun = $gui.ChkDryRun.Checked
+    $Script:DnsFlag = $gui.ChkDns.Checked
+    $Script:SkipRestorePointFlag = -not $gui.ChkRestorePoint.Checked
+
+    $appxSel = @(Get-CheckedData -List $gui.ListAppx -Data $Script:GuiDataAppx)
+    $regSel = @(Get-CheckedData -List $gui.ListRegistry -Data $Script:GuiDataRegistry)
+    $svcSel = @(Get-CheckedData -List $gui.ListServices -Data $Script:GuiDataServices)
+    $gamingSel = @(Get-CheckedData -List $gui.ListGaming -Data $Script:GuiDataGaming)
+
+    $cmdSel = @()
+    foreach ($g in $gamingSel) {
+        if ($g.Kind -eq 'Registry') { $regSel += $g.Item }
+        elseif ($g.Kind -eq 'Command') { $cmdSel += $g.Item }
+    }
+    $taskSel = @($Script:ScheduledTaskTweaks | Where-Object { $_.MinLevel -le $level })
+
+    $selection = @{
+        Appx = $appxSel
+        Registry = @($regSel)
+        Services = $svcSel
+        ScheduledTasks = $taskSel
+        Commands = @($cmdSel)
+    }
+
+    if ($presetName -eq 'Insane' -and -not $Script:IsDryRun) {
+        $r1 = [System.Windows.Forms.MessageBox]::Show(
+            "CANH BAO INSANE:`n`n- Tat Windows Update, Defender, Microsoft Store, Xbox app, Game Bar`n- Go OneDrive, tat Print Spooler (khong in duoc)`n- May co the mat Pan Game Pass va mot so tinh nang Windows`n`nBan chac chan muon tiep tuc?", 'Xac nhan INSANE (1/2)',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        if ($r1 -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log 'Da huy preset Insane.' 'Warn'; return }
+        $r2 = [System.Windows.Forms.MessageBox]::Show(
+            "Xac nhan lan cuoi: script da tao Restore Point + backup truoc khi chay, nhung INSANE van co the lam hong tinh nang sau reboot.`n`nNhan Yes de chay, No de dung lai.", 'Xac nhan INSANE (2/2)',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Stop)
+        if ($r2 -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log 'Da huy preset Insane o xac nhan 2.' 'Warn'; return }
+    }
+
+    $gui.BtnApply.Enabled = $false
+    $gui.Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    $gui.Progress.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
+    try {
+        Invoke-DebloatRun -Selection $selection -PresetName $presetName | Out-Null
+        if ($Script:IsDryRun) {
+            [System.Windows.Forms.MessageBox]::Show('Dry-Run xong. Khong co gi thay doi. Bo tick Dry-Run roi nhan AP DUNG de chay that.', 'Win11 Extreme Debloat', 'OK', 'Information') | Out-Null
+        }
+        else {
+            [System.Windows.Forms.MessageBox]::Show('Hoan tat! Hay khoi dong lai may de thay doi co hieu luc. Neu co loi, nhan nut Restore trong cua so nay.', 'Win11 Extreme Debloat', 'OK', 'Information') | Out-Null
+        }
+    }
+    catch {
+        Write-Log ("Loi khi chay: {0}" -f $_.Exception.Message) 'Error'
+        [System.Windows.Forms.MessageBox]::Show("Co loi xay ra:`n$($_.Exception.Message)`n`nXem log o thu muc nay va file Win11Debloat-Log tren Desktop.", 'Loi', 'OK', 'Error') | Out-Null
+    }
+    finally {
+        $gui.Progress.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
+        $gui.Progress.Value = 100
+        $gui.Form.Cursor = [System.Windows.Forms.Cursors]::Default
+        $gui.BtnApply.Enabled = $true
+    }
+}
+
+function Invoke-GuiRestore {
+    $gui = $Script:Gui
+    $latest = Get-LatestBackup
+    if (-not $latest) {
+        [System.Windows.Forms.MessageBox]::Show('Chua co backup nao. Backup se duoc tao tu dong trong lan chay AP DUNG dau tien (khong phai Dry-Run).', 'Khong co backup', 'OK', 'Warning') | Out-Null
+        return
+    }
+    $r = [System.Windows.Forms.MessageBox]::Show("Khoi phuc tu backup:`n$latest`n`nRegistry, service va DNS se duoc tra lai trang thai goc. Appx se sinh script cai lai kem theo.`n`nTiep tuc?", 'Xac nhan Restore', 'YesNo', 'Question')
+    if ($r -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    $Script:IsDryRun = $gui.ChkDryRun.Checked
+    try { Restore-Backup -BackupPath $latest } catch { Write-Log ("Restore loi: {0}" -f $_.Exception.Message) 'Error' }
+}
+
+function Show-DebloatGui {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Win11 Extreme Debloat - Gaming & Performance'
+    $form.Size = New-Object System.Drawing.Size(940, 700)
+    $form.MinimumSize = New-Object System.Drawing.Size(860, 600)
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    $gui = @{
+        Form = $form
+        ComboPreset = $null; ChkDryRun = $null; ChkRestorePoint = $null; ChkDns = $null
+        BtnApply = $null; BtnRestore = $null; ListAppx = $null; ListRegistry = $null
+        ListServices = $null; ListGaming = $null; TxtLog = $null; Progress = $null
+    }
+    $Script:Gui = $gui
+
+    $Script:GuiLogCallback = {
+        param($line)
+        $txt = $Script:Gui.TxtLog
+        if ($null -ne $txt) {
+            $txt.AppendText("`r`n" + $line)
+            $txt.SelectionStart = $txt.TextLength
+            $txt.ScrollToCaret()
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+    }
+
+    # TabControl (dock Fill, them truoc)
+    $tabs = New-Object System.Windows.Forms.TabControl
+    $tabs.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $form.Controls.Add($tabs)
+
+    # Log panel (dock Bottom)
+    $logPanel = New-Object System.Windows.Forms.Panel
+    $logPanel.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $logPanel.Height = 190
+    $form.Controls.Add($logPanel)
+
+    $gui.Progress = New-Object System.Windows.Forms.ProgressBar
+    $gui.Progress.Dock = [System.Windows.Forms.DockStyle]::Top
+    $gui.Progress.Height = 16
+    $logPanel.Controls.Add($gui.Progress)
+
+    $gui.TxtLog = New-Object System.Windows.Forms.TextBox
+    $gui.TxtLog.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $gui.TxtLog.Multiline = $true
+    $gui.TxtLog.ReadOnly = $true
+    $gui.TxtLog.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $gui.TxtLog.WordWrap = $false
+    $gui.TxtLog.BackColor = [System.Drawing.Color]::Black
+    $gui.TxtLog.ForeColor = [System.Drawing.Color]::LimeGreen
+    $gui.TxtLog.Font = New-Object System.Drawing.Font('Consolas', 9)
+    $logPanel.Controls.Add($gui.TxtLog)
+
+    # Top panel (dock Top)
+    $top = New-Object System.Windows.Forms.Panel
+    $top.Dock = [System.Windows.Forms.DockStyle]::Top
+    $top.Height = 76
+    $top.BackColor = [System.Drawing.Color]::White
+    $form.Controls.Add($top)
+
+    $lblPreset = New-Object System.Windows.Forms.Label
+    $lblPreset.Text = 'Preset (doi se tick lai cac muc ben duoi):'
+    $lblPreset.Location = New-Object System.Drawing.Point(12, 8)
+    $lblPreset.AutoSize = $true
+    $top.Controls.Add($lblPreset)
+
+    $gui.ComboPreset = New-Object System.Windows.Forms.ComboBox
+    $gui.ComboPreset.Location = New-Object System.Drawing.Point(12, 34)
+    $gui.ComboPreset.Width = 150
+    $gui.ComboPreset.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    foreach ($name in $Script:PresetLevels.Keys) { [void]$gui.ComboPreset.Items.Add($name) }
+    $gui.ComboPreset.SelectedItem = 'Extreme'
+    $top.Controls.Add($gui.ComboPreset)
+
+    $gui.ChkDryRun = New-Object System.Windows.Forms.CheckBox
+    $gui.ChkDryRun.Text = 'Xem trước (Dry-Run)'
+    $gui.ChkDryRun.Location = New-Object System.Drawing.Point(178, 36)
+    $gui.ChkDryRun.AutoSize = $true
+    $top.Controls.Add($gui.ChkDryRun)
+
+    $gui.ChkRestorePoint = New-Object System.Windows.Forms.CheckBox
+    $gui.ChkRestorePoint.Text = 'Tạo Restore Point'
+    $gui.ChkRestorePoint.Checked = $true
+    $gui.ChkRestorePoint.Location = New-Object System.Drawing.Point(330, 36)
+    $gui.ChkRestorePoint.AutoSize = $true
+    $top.Controls.Add($gui.ChkRestorePoint)
+
+    $gui.ChkDns = New-Object System.Windows.Forms.CheckBox
+    $gui.ChkDns.Text = 'Đổi DNS Cloudflare'
+    $gui.ChkDns.Location = New-Object System.Drawing.Point(478, 36)
+    $gui.ChkDns.AutoSize = $true
+    $top.Controls.Add($gui.ChkDns)
+
+    $gui.BtnRestore = New-Object System.Windows.Forms.Button
+    $gui.BtnRestore.Text = 'Hoàn tác (Restore)'
+    $gui.BtnRestore.Location = New-Object System.Drawing.Point(612, 32)
+    $gui.BtnRestore.Size = New-Object System.Drawing.Size(140, 32)
+    $top.Controls.Add($gui.BtnRestore)
+
+    $gui.BtnApply = New-Object System.Windows.Forms.Button
+    $gui.BtnApply.Text = 'ÁP DỤNG'
+    $gui.BtnApply.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $gui.BtnApply.BackColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
+    $gui.BtnApply.ForeColor = [System.Drawing.Color]::White
+    $gui.BtnApply.Location = New-Object System.Drawing.Point(762, 14)
+    $gui.BtnApply.Size = New-Object System.Drawing.Size(150, 54)
+    $top.Controls.Add($gui.BtnApply)
+
+    # Cac tab + checklist
+    $tabDebloat = New-Object System.Windows.Forms.TabPage
+    $tabDebloat.Text = 'Debloat (go Appx rac)'
+    $gui.ListAppx = New-Object System.Windows.Forms.CheckedListBox
+    $gui.ListAppx.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $gui.ListAppx.CheckOnClick = $true
+    $tabDebloat.Controls.Add($gui.ListAppx)
+    $tabs.TabPages.Add($tabDebloat)
+
+    $tabTweaks = New-Object System.Windows.Forms.TabPage
+    $tabTweaks.Text = 'Tweaks & Privacy'
+    $gui.ListRegistry = New-Object System.Windows.Forms.CheckedListBox
+    $gui.ListRegistry.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $gui.ListRegistry.CheckOnClick = $true
+    $tabTweaks.Controls.Add($gui.ListRegistry)
+    $tabs.TabPages.Add($tabTweaks)
+
+    $tabServices = New-Object System.Windows.Forms.TabPage
+    $tabServices.Text = 'Services'
+    $gui.ListServices = New-Object System.Windows.Forms.CheckedListBox
+    $gui.ListServices.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $gui.ListServices.CheckOnClick = $true
+    $tabServices.Controls.Add($gui.ListServices)
+    $tabs.TabPages.Add($tabServices)
+
+    $tabGaming = New-Object System.Windows.Forms.TabPage
+    $tabGaming.Text = 'Gaming & Lenh he thong'
+    $gui.ListGaming = New-Object System.Windows.Forms.CheckedListBox
+    $gui.ListGaming.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $gui.ListGaming.CheckOnClick = $true
+    $tabGaming.Controls.Add($gui.ListGaming)
+    $tabs.TabPages.Add($tabGaming)
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = 'Mẹo: đổi Preset để tick mặc định — bỏ tick mục không muốn dùng, và chạy Dry-Run trước.'
+    $hint.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $hint.Height = 20
+    $tabs.Controls.Add($hint)
+
+    $gui.ComboPreset.Add_SelectedIndexChanged({ Refresh-GuiLists })
+    $gui.BtnApply.Add_Click({ Invoke-GuiApply })
+    $gui.BtnRestore.Add_Click({ Invoke-GuiRestore })
+    $form.Add_FormClosed({ $Script:GuiLogCallback = $null })
+
+    Refresh-GuiLists
+    Write-Log 'Chao mung den voi Win11 Extreme Debloat! Nguyen tac an toan: (1) De mac dinh tick Tao Restore Point + Dry-Run lan dau. (2) Preset Extreme la manh nhat van dung hang ngay duoc. (3) Insane chi danh cho may test.'
+    Write-Log "Preset dang chon: $($gui.ComboPreset.SelectedItem). Tick Dry-Run roi nhan AP DUNG de xem truoc moi thay doi."
+
+    [void]$form.ShowDialog()
+}
+
+function Invoke-Main {
+    if (Invoke-SelfElevateIfNeeded) { return }
+    Initialize-Logging
+
+    if ($Restore) {
+        $target = $BackupPath
+        if (-not $target) { $target = Get-LatestBackup }
+        if (-not $target -or -not (Test-Path $target)) {
+            Write-Log 'Khong tim thay backup nao de Restore. Hay chay AP DUNG (khong phai Dry-Run) mot lan truoc.' 'Error'
+            return
+        }
+        if (-not $Script:IsDryRun -and -not $ForceInsane -and [Environment]::UserInteractive) {
+            $confirm = Read-Host "Restore tu backup '$target'? Go Y de xac nhan"
+            if ($confirm -ne 'Y' -and $confirm -ne 'y') { Write-Log 'Da huy Restore.' 'Warn'; return }
+        }
+        Restore-Backup -BackupPath $target
+        return
+    }
+
+    if ($NoGui) {
+        if ($Preset -eq 'Insane' -and -not $Script:IsDryRun -and -not $ForceInsane) {
+            if (-not [Environment]::UserInteractive) {
+                Write-Log 'Preset Insane can xac nhan: them -ForceInsane (chi dung khi ban hieu ro rui ro).' 'Error'
+                return
+            }
+            $typed = Read-Host 'INSANE se tat Windows Update/Defender/Store/Xbox. Go chinh xac INSANE de xac nhan'
+            if ($typed -ne 'INSANE') { Write-Log 'Xac nhan khong khop - da dung lai. An toan la tren het.' 'Warn'; return }
+        }
+        $selection = Resolve-PresetSelection -PresetName $Preset
+        Invoke-DebloatRun -Selection $selection -PresetName $Preset | Out-Null
+        return
+    }
+
+    Show-DebloatGui
+}
+
+if (-not $LibraryMode) {
+    Invoke-Main
+}
+
+

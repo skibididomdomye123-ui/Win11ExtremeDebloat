@@ -1,0 +1,134 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Bo test cho Win11Debloat.ps1: parse, an toan (critical services / protected Appx),
+    giai quyet preset, metadata, va DryRun smoke cho ca 4 preset.
+    DryRun khong bao gio sua he thong that.
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Win11Debloat.ps1
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Win11Debloat.ps1 -SkipDryRunSmoke
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipDryRunSmoke
+)
+
+$script:Pass = 0
+$script:Fail = 0
+$script:Failures = @()
+
+function Assert-True {
+    param([string]$Name, [bool]$Condition)
+    if ($Condition) {
+        $script:Pass++
+        Write-Host "[PASS] $Name" -ForegroundColor Green
+    }
+    else {
+        $script:Fail++
+        $script:Failures += $Name
+        Write-Host "[FAIL] $Name" -ForegroundColor Red
+    }
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$scriptPath = Join-Path $repoRoot 'Win11Debloat.ps1'
+
+# 1) AST parse (PowerShell 5.1)
+$tokens = $null; $parseErrors = $null
+[void][System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
+Assert-True 'AST parse khong co loi' ($parseErrors.Count -eq 0)
+if ($parseErrors.Count -gt 0) {
+    $parseErrors | ForEach-Object { Write-Host ("  Line {0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) -ForegroundColor Red }
+}
+
+# 2) Nap script o che do LibraryMode (khong chay main, khong can Admin)
+. $scriptPath -LibraryMode
+
+# 3) Thu bac preset
+Assert-True 'Thu bac Safe<Balanced<Extreme<Insane' `
+    ((Get-PresetLevel 'Safe') -lt (Get-PresetLevel 'Balanced') -and
+     (Get-PresetLevel 'Balanced') -lt (Get-PresetLevel 'Extreme') -and
+     (Get-PresetLevel 'Extreme') -lt (Get-PresetLevel 'Insane'))
+
+# 4) Khong preset nao (ke ca Insane) dung toi service cot loi
+$insaneSel = Resolve-PresetSelection -PresetName 'Insane'
+$badSvc = @($insaneSel.Services | Where-Object { $Script:NeverDisableServices -contains $_.Name })
+Assert-True 'Insane khong cham service cot loi (RpcSs, DcomLaunch...)' ($badSvc.Count -eq 0)
+$badTable = @($Script:ServiceTweaks | Where-Object { $Script:NeverDisableServices -contains $_.Name })
+Assert-True 'Bang du lieu service khong chua service cot loi' ($badTable.Count -eq 0)
+
+# 5) Override resolution: muc cao hon ghi de muc thap hon
+$extremeSel = Resolve-PresetSelection -PresetName 'Extreme'
+$spoolerExtreme = ($extremeSel.Services | Where-Object { $_.Name -eq 'Spooler' } | Select-Object -First 1).StartupType
+$spoolerInsane = ($insaneSel.Services | Where-Object { $_.Name -eq 'Spooler' } | Select-Object -First 1).StartupType
+Assert-True 'Spooler: Extreme=Manual, Insane=Disabled (ghi de dung)' ($spoolerExtreme -eq 'Manual' -and $spoolerInsane -eq 'Disabled')
+$bitsExtreme = ($extremeSel.Services | Where-Object { $_.Name -eq 'BITS' } | Select-Object -First 1).StartupType
+$bitsInsane = ($insaneSel.Services | Where-Object { $_.Name -eq 'BITS' } | Select-Object -First 1).StartupType
+Assert-True 'BITS: Extreme=Manual, Insane=Disabled (ghi de dung)' ($bitsExtreme -eq 'Manual' -and $bitsInsane -eq 'Disabled')
+
+# 6) Appx duoc bao ve
+Assert-True 'WebView2 runtime luon duoc bao ve (ke ca o Insane co pattern *MicrosoftEdge*)' `
+    (Test-IsProtectedAppx -FamilyName 'MicrosoftEdgeWebView2Runtime_12345_x64__8wekyb3d8bbwe')
+Assert-True 'VCLibs luon duoc bao ve' `
+    (Test-IsProtectedAppx -FamilyName 'Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe')
+Assert-True 'BingNews khong nam trong danh sach bao ve' `
+    (-not (Test-IsProtectedAppx -FamilyName 'Microsoft.BingNews_8wekyb3d8bbwe'))
+
+# 7) Metadata day du, MinLevel hop le
+$allMetaOk = $true
+foreach ($item in @($Script:AppxTweaks) + @($Script:RegistryTweaks) + @($Script:ServiceTweaks) + @($Script:ScheduledTaskTweaks) + @($Script:CommandTweaks)) {
+    if ([string]::IsNullOrWhiteSpace([string]$item.Description)) { $allMetaOk = $false }
+    if ($item.MinLevel -lt 1 -or $item.MinLevel -gt 4) { $allMetaOk = $false }
+}
+foreach ($item in $Script:RegistryTweaks) {
+    if ([string]::IsNullOrWhiteSpace([string]$item.Path) -or [string]::IsNullOrWhiteSpace([string]$item.Name)) { $allMetaOk = $false }
+    if ($item.Type -notin @('DWord', 'String')) { $allMetaOk = $false }
+}
+foreach ($item in $Script:ServiceTweaks) {
+    if ($item.StartupType -notin @('Disabled', 'Manual', 'Automatic')) { $allMetaOk = $false }
+}
+foreach ($item in $Script:AppxTweaks) {
+    if ([string]::IsNullOrWhiteSpace([string]$item.Pattern)) { $allMetaOk = $false }
+}
+Assert-True 'Metadata day du (Description, MinLevel 1-4, Type/StartupType hop le)' $allMetaOk
+
+# 8) So luong tang dan theo preset
+$safeSel = Resolve-PresetSelection -PresetName 'Safe'
+$balSel = Resolve-PresetSelection -PresetName 'Balanced'
+Assert-True 'Appx count tang dan Safe<Balanced<Extreme<Insane' `
+    ($safeSel.Appx.Count -lt $balSel.Appx.Count -and $balSel.Appx.Count -lt $extremeSel.Appx.Count -and $extremeSel.Appx.Count -lt $insaneSel.Appx.Count)
+Assert-True 'Registry count tang dan Safe<Balanced<Extreme' `
+    ($safeSel.Registry.Count -lt $balSel.Registry.Count -and $balSel.Registry.Count -lt $extremeSel.Registry.Count)
+Assert-True 'Services count tang dan Balanced<Extreme<Insane' `
+    ($balSel.Services.Count -lt $extremeSel.Services.Count -and $extremeSel.Services.Count -lt $insaneSel.Services.Count)
+Write-Host ("  Counts -> Safe(Appx={0} Reg={1} Svc={2} Cmd={3}) Balanced(Appx={4} Reg={5} Svc={6}) Extreme(Appx={7} Reg={8} Svc={9}) Insane(Appx={10} Reg={11} Svc={12} Cmd={13})" -f
+    $safeSel.Appx.Count, $safeSel.Registry.Count, $safeSel.Services.Count, $safeSel.Commands.Count,
+    $balSel.Appx.Count, $balSel.Registry.Count, $balSel.Services.Count,
+    $extremeSel.Appx.Count, $extremeSel.Registry.Count, $extremeSel.Services.Count,
+    $insaneSel.Appx.Count, $insaneSel.Registry.Count, $insaneSel.Services.Count, $insaneSel.Commands.Count)
+
+# 9) DryRun smoke: chay that script o che do xem truoc cho ca 4 preset, khong sua he thong
+if (-not $SkipDryRunSmoke) {
+    $psExe = 'powershell.exe'
+    foreach ($p in @('Safe', 'Balanced', 'Extreme', 'Insane')) {
+        $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -NoGui -DryRun -Preset $p -ForceInsane 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $hasWould = $out -match 'WOULD'
+        Assert-True "DryRun preset $p exit 0 va co thay doi xem truoc (WOULD)" ($code -eq 0 -and $hasWould)
+        if ($code -ne 0) { Write-Host $out -ForegroundColor Red }
+    }
+}
+else {
+    Write-Host '[SKIP] DryRun smoke (da truyen -SkipDryRunSmoke)' -ForegroundColor Yellow
+}
+
+Write-Host ''
+Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })
+if ($script:Fail -gt 0) {
+    Write-Host 'Cac test fail:' -ForegroundColor Red
+    $script:Failures | ForEach-Object { Write-Host "  - $_" }
+    exit 1
+}
+exit 0

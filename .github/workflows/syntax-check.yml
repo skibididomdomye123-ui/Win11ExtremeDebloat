@@ -1,0 +1,28 @@
+name: Syntax, safety and Dry-Run tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Parse check (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$pwd\Win11Debloat.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host ("Line {0}: {1}" -f $_.Extent.StartLineNumber, $_.Message) -ForegroundColor Red }
+            exit 1
+          }
+          Write-Host "Parse OK"
+
+      - name: Run tests (includes Dry-Run smoke for all presets)
+        shell: powershell
+        run: .\tests\Test-Win11Debloat.ps1
