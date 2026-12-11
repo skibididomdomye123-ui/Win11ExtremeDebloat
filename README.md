@@ -153,3 +153,4 @@ Muốn thêm tweak mới? Chỉ cần thêm **một dòng** vào bảng dữ li�
 Công cụ **không liên kết với Microsoft**. Các tên sản phẩm (Windows, Edge, Xbox...) thuộc về chủ sở hữu tương ứng. Bạn tự chịu trách nhiệm với máy của mình: hãy đọc Dry‑Run, giữ nguyên tick tạo Restore Point, và hiểu rõ preset Insane trước khi chạy.
 
 Xem [CHANGELOG.md](CHANGELOG.md) để biết lịch sử thay đổi.
+*Đây là 1 sản phẩm vibe code hoàn toàn bằng AI
