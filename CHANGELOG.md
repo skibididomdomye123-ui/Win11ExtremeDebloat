@@ -4,6 +4,19 @@ Mọi thay đổi đáng chú ý của dự án đều được ghi ở đây.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/), dự án theo
 [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.0.5] - 2026-12-12
+
+### Fixed
+- **One-liner `irm ... | iex` lỗi parse (`[CmdletBinding()]` Unexpected attribute):** file script có BOM UTF-8;
+  khi tải bằng `irm` rồi `Invoke-Expression`, ký tự BOM đầu chuỗi khiến parser không nhận `param()` ở đầu,
+  làm toàn bộ one-liner hỏng (chạy bằng file `.ps1` thì không bị vì parser file tự xử lý BOM).
+  Đã chuyển các nhãn GUI còn dấu sang không dấu và gỡ BOM — file nay thuần ASCII nên chạy đúng cả hai đường
+  (file `.ps1` trên mọi codepage, và `irm | iex`). Thêm test hồi quy: cấm BOM, cấm byte >127 trong file script
+  và kiểm tra `ParseInput` (cơ chế parser của `iex`) không lỗi.
+
+### Tests
+- Tổng: 74 test.
+
 ## [1.0.4] - 2026-12-12
 
 ### Fixed

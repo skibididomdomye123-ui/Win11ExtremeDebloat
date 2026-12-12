@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Win11 Extreme Debloat - cong cu debloat va toi uu Windows 11 cuc manh, kieu WinUtil (GUI + CLI).
@@ -13,7 +13,7 @@
     vao thu muc backups\<thoi gian>-<preset>\ de co the Restore lai.
 
     Cach de nhat: double-click Run-Win11Debloat.bat (tu xin quyen Admin, mo GUI).
-    Chay nhanh 1 dong (khong can tai file, ghim theo tag v1.0.4): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.4/Win11Debloat.ps1 | iex
+    Chay nhanh 1 dong (khong can tai file, ghim theo tag v1.0.5): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.5/Win11Debloat.ps1 | iex
     CLI: .\Win11Debloat.ps1 -Preset Extreme -NoGui
          .\Win11Debloat.ps1 -Preset Extreme -NoGui -DryRun
          .\Win11Debloat.ps1 -Restore
@@ -71,7 +71,7 @@ param(
     [switch]$LibraryMode
 )
 
-$Script:ScriptVersion = '1.0.4'
+$Script:ScriptVersion = '1.0.5'
 # Pang tham so cua SCRIPT ngay tai top-level. Luu y: $PSBoundParameters ben trong mot function la cua CHINH function do
 # (luon rong), nen Invoke-SelfElevateIfNeeded truoc day lam mat het tham so khi mo lai cua so Admin (vd -Restore chi mo GUI).
 $Script:BoundParams = $PSBoundParameters
@@ -89,7 +89,7 @@ $Script:GuiLogCallback = $null
 # Thu muc goc cua script. Khi chay qua irm | iex khong co file tren dia -> dung Desktop (backup se nam o Desktop\backups).
 $Script:ScriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } elseif ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { [Environment]::GetFolderPath('Desktop') }
 # URL nguon de tu khoi dong lai khi chay qua irm | iex (khong co file .ps1 tren dia).
-$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.4/Win11Debloat.ps1'
+$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.5/Win11Debloat.ps1'
 
 # Cac service KHONG BAO GIO duoc dung toi o bat ky preset nao (dung vao la Windows chet).
 $Script:NeverDisableServices = @(
@@ -1890,32 +1890,32 @@ function Show-DebloatGui {
     $top.Controls.Add($gui.ComboPreset)
 
     $gui.ChkDryRun = New-Object System.Windows.Forms.CheckBox
-    $gui.ChkDryRun.Text = 'Xem trước (Dry-Run)'
+    $gui.ChkDryRun.Text = 'Xem truoc (Dry-Run)'
     $gui.ChkDryRun.Location = New-Object System.Drawing.Point(178, 36)
     $gui.ChkDryRun.AutoSize = $true
     $top.Controls.Add($gui.ChkDryRun)
 
     $gui.ChkRestorePoint = New-Object System.Windows.Forms.CheckBox
-    $gui.ChkRestorePoint.Text = 'Tạo Restore Point'
+    $gui.ChkRestorePoint.Text = 'Tao Restore Point'
     $gui.ChkRestorePoint.Checked = $true
     $gui.ChkRestorePoint.Location = New-Object System.Drawing.Point(330, 36)
     $gui.ChkRestorePoint.AutoSize = $true
     $top.Controls.Add($gui.ChkRestorePoint)
 
     $gui.ChkDns = New-Object System.Windows.Forms.CheckBox
-    $gui.ChkDns.Text = 'Đổi DNS Cloudflare'
+    $gui.ChkDns.Text = 'Doi DNS Cloudflare'
     $gui.ChkDns.Location = New-Object System.Drawing.Point(478, 36)
     $gui.ChkDns.AutoSize = $true
     $top.Controls.Add($gui.ChkDns)
 
     $gui.BtnRestore = New-Object System.Windows.Forms.Button
-    $gui.BtnRestore.Text = 'Hoàn tác (Restore)'
+    $gui.BtnRestore.Text = 'Hoan tac (Restore)'
     $gui.BtnRestore.Location = New-Object System.Drawing.Point(612, 32)
     $gui.BtnRestore.Size = New-Object System.Drawing.Size(140, 32)
     $top.Controls.Add($gui.BtnRestore)
 
     $gui.BtnApply = New-Object System.Windows.Forms.Button
-    $gui.BtnApply.Text = 'ÁP DỤNG'
+    $gui.BtnApply.Text = 'AP DUNG'
     $gui.BtnApply.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
     $gui.BtnApply.BackColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
     $gui.BtnApply.ForeColor = [System.Drawing.Color]::White
@@ -1957,7 +1957,7 @@ function Show-DebloatGui {
     $tabs.TabPages.Add($tabGaming)
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Text = 'Mẹo: đổi Preset để tick mặc định — bỏ tick mục không muốn dùng.'
+    $hint.Text = 'Meo: doi Preset de tick mac dinh - bo tick muc khong muon dung.'
     $hint.Dock = [System.Windows.Forms.DockStyle]::Bottom
     $hint.Height = 20
     $logPanel.Controls.Add($hint)

@@ -405,6 +405,17 @@ try { $null = @(Get-DnsTargetAdapters) } catch { $dnsHelperOk = $false }
 Assert-True 'Get-DnsTargetAdapters chay duoc tren may nay' $dnsHelperOk
 Assert-True 'Stop-Service that bai duoc bao Warn chu khong nuot loi' ($scriptTextNow -match 'CHUA dung duoc')
 
+# 16) One-liner irm | iex: file script khong duoc co BOM (BOM lam iex parse loi o param block) va thuan ASCII
+$scriptBytes104 = [System.IO.File]::ReadAllBytes($scriptPath)
+Assert-True 'File script khong co BOM UTF-8 (Dieu kien de irm | iex parse duoc)' `
+    (-not ($scriptBytes104[0] -eq 239 -and $scriptBytes104[1] -eq 187 -and $scriptBytes104[2] -eq 191))
+Assert-True 'File script thuan ASCII (chay dung o moi codepage ke ca khi khong BOM)' `
+    (@($scriptBytes104 | Where-Object { $_ -gt 127 }).Count -eq 0)
+$rawScriptText = [System.IO.File]::ReadAllText($scriptPath, [System.Text.Encoding]::UTF8)
+$tokIex = $null; $errIex = $null
+[void][System.Management.Automation.Language.Parser]::ParseInput($rawScriptText, [ref]$tokIex, [ref]$errIex)
+Assert-True 'ParseInput nhu iex khong loi (one-liner chay duoc)' ($errIex.Count -eq 0)
+
 Write-Host ''
 Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })
 if ($script:Fail -gt 0) {
