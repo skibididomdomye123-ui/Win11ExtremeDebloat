@@ -13,7 +13,7 @@
     vao thu muc backups\<thoi gian>-<preset>\ de co the Restore lai.
 
     Cach de nhat: double-click Run-Win11Debloat.bat (tu xin quyen Admin, mo GUI).
-    Chay nhanh 1 dong (khong can tai file, ghim theo tag v1.0.3): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.3/Win11Debloat.ps1 | iex
+    Chay nhanh 1 dong (khong can tai file, ghim theo tag v1.0.4): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.4/Win11Debloat.ps1 | iex
     CLI: .\Win11Debloat.ps1 -Preset Extreme -NoGui
          .\Win11Debloat.ps1 -Preset Extreme -NoGui -DryRun
          .\Win11Debloat.ps1 -Restore
@@ -71,7 +71,7 @@ param(
     [switch]$LibraryMode
 )
 
-$Script:ScriptVersion = '1.0.3'
+$Script:ScriptVersion = '1.0.4'
 # Pang tham so cua SCRIPT ngay tai top-level. Luu y: $PSBoundParameters ben trong mot function la cua CHINH function do
 # (luon rong), nen Invoke-SelfElevateIfNeeded truoc day lam mat het tham so khi mo lai cua so Admin (vd -Restore chi mo GUI).
 $Script:BoundParams = $PSBoundParameters
@@ -89,7 +89,7 @@ $Script:GuiLogCallback = $null
 # Thu muc goc cua script. Khi chay qua irm | iex khong co file tren dia -> dung Desktop (backup se nam o Desktop\backups).
 $Script:ScriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } elseif ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { [Environment]::GetFolderPath('Desktop') }
 # URL nguon de tu khoi dong lai khi chay qua irm | iex (khong co file .ps1 tren dia).
-$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.3/Win11Debloat.ps1'
+$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.4/Win11Debloat.ps1'
 
 # Cac service KHONG BAO GIO duoc dung toi o bat ky preset nao (dung vao la Windows chet).
 $Script:NeverDisableServices = @(
@@ -238,46 +238,46 @@ function Get-PresetLevel {
 # Pattern khop voi PackageFamilyName hoac DisplayName (provisioned).
 # =====================================================================
 $Script:AppxTweaks = @(
-    @{ Pattern = '*BingNews*'; MinLevel = 1; Description = 'Bing News - tin tuc rao vat tren Start/lock screen' }
-    @{ Pattern = '*BingWeather*'; MinLevel = 1; Description = 'Bing Weather - thoi tiet' }
+    @{ Pattern = '*Microsoft.BingNews*'; MinLevel = 1; Description = 'Bing News - tin tuc rao vat tren Start/lock screen' }
+    @{ Pattern = '*Microsoft.BingWeather*'; MinLevel = 1; Description = 'Bing Weather - thoi tiet' }
     @{ Pattern = '*MicrosoftSolitaireCollection*'; MinLevel = 1; Description = 'Microsoft Solitaire Collection - game bai quang cao' }
-    @{ Pattern = '*Clipchamp*'; MinLevel = 1; Description = 'Clipchamp - trinh sua video Microsoft day cai' }
-    @{ Pattern = '*SpotifyMusic*'; MinLevel = 1; Description = 'Spotify stub - ban cai san doi chay duoc qua trinh duyet, khong phai Spotify that' }
-    @{ Pattern = '*TikTok*'; MinLevel = 1; Description = 'TikTok stub cai san (neu co)' }
+    @{ Pattern = '*Clipchamp.Clipchamp*'; MinLevel = 1; Description = 'Clipchamp - trinh sua video Microsoft day cai' }
+    @{ Pattern = '*SpotifyAB.SpotifyMusic*'; MinLevel = 1; Description = 'Spotify stub - ban cai san doi chay duoc qua trinh duyet, khong phai Spotify that' }
+    @{ Pattern = '*BytedancePte.Ltd.TikTok*'; MinLevel = 1; Description = 'TikTok stub cai san (neu co)' }
     @{ Pattern = '*Disney*'; MinLevel = 1; Description = 'Disney+ stub cai san (neu co)' }
     @{ Pattern = '*Instagram*'; MinLevel = 1; Description = 'Instagram cai san (neu co)' }
-    @{ Pattern = '*CandyCrush*'; MinLevel = 1; Description = 'Candy Crush Saga cai san' }
-    @{ Pattern = '*GetHelp*'; MinLevel = 1; Description = 'Get Help - ung dung tro giup tu dong' }
-    @{ Pattern = '*FeedbackHub*'; MinLevel = 1; Description = 'Feedback Hub - gui phan hoi cho Microsoft' }
+    @{ Pattern = '*CandyCrushSaga*'; MinLevel = 1; Description = 'Candy Crush Saga cai san' }
+    @{ Pattern = '*Microsoft.GetHelp*'; MinLevel = 1; Description = 'Get Help - ung dung tro giup tu dong' }
+    @{ Pattern = '*Microsoft.WindowsFeedbackHub*'; MinLevel = 1; Description = 'Feedback Hub - gui phan hoi cho Microsoft' }
     @{ Pattern = '*Microsoft.People*'; MinLevel = 1; Description = 'People - danh ba da bi Microsoft khai tu' }
-    @{ Pattern = '*SkypeApp*'; MinLevel = 1; Description = 'Skype (da ngung phat trien, thay bang Teams)' }
-    @{ Pattern = '*Getstarted*'; MinLevel = 1; Description = 'Tips / Get Started - meo lan dau cai Windows' }
+    @{ Pattern = '*Microsoft.SkypeApp*'; MinLevel = 1; Description = 'Skype (da ngung phat trien, thay bang Teams)' }
+    @{ Pattern = '*Microsoft.Getstarted*'; MinLevel = 1; Description = 'Tips / Get Started - meo lan dau cai Windows' }
 
     @{ Pattern = '*MSTeams*'; MinLevel = 3; Description = 'Teams moi (MSTeams) cai san cung Windows - dung chung cho ca tai khoan cong ty/truong hoc lan ca nhan; bo tick muc nay trong GUI neu ban dung Teams cong ty' }
     @{ Pattern = '*549981C3F5F10*'; MinLevel = 2; Description = 'Cortana - tro ly ao da bi Microsoft khai tu phan lon' }
     @{ Pattern = '*Microsoft.XboxApp*'; MinLevel = 2; Description = 'Xbox App ban cu (legacy) - ban moi la Microsoft.GamingApp o preset Insane' }
-    @{ Pattern = '*Todos*'; MinLevel = 2; Description = 'Microsoft To Do - ung dung ghi viec (cai lai duoc tu Store neu can)' }
+    @{ Pattern = '*Microsoft.Todos*'; MinLevel = 2; Description = 'Microsoft To Do - ung dung ghi viec (cai lai duoc tu Store neu can)' }
 
-    @{ Pattern = '*Client.WebExperience*'; MinLevel = 3; Description = 'Widgets Board - bang tin tuc/thoi tiet tren taskbar' }
+    @{ Pattern = '*MicrosoftWindows.Client.WebExperience*'; MinLevel = 3; Description = 'Widgets Board - bang tin tuc/thoi tiet tren taskbar' }
     @{ Pattern = '*Microsoft.Copilot*'; MinLevel = 3; Description = 'Copilot app cai san cung Windows 11 moi' }
-    @{ Pattern = '*OutlookForWindows*'; MinLevel = 3; Description = 'Outlook moi (Outlook for Windows) - cai lai tu Store neu dung mail cong ty bang Outlook nay' }
-    @{ Pattern = '*PowerAutomateDesktop*'; MinLevel = 3; Description = 'Power Automate Desktop cai san - bo qua muc nay trong GUI neu ban dung automation' }
-    @{ Pattern = '*DevHome*'; MinLevel = 3; Description = 'Dev Home - dashboard cho lap trinh vien (bo qua muc nay neu ban la dev)' }
-    @{ Pattern = '*MixedReality.Portal*'; MinLevel = 3; Description = 'Mixed Reality Portal - khong dung neu khong co HOLOLENS/VR WMR' }
-    @{ Pattern = '*WindowsMaps*'; MinLevel = 3; Description = 'Windows Maps - ban do da bi Microsoft khai tu' }
-    @{ Pattern = '*Wallet*'; MinLevel = 3; Description = 'Microsoft Wallet - vi dang so' }
-    @{ Pattern = '*OneConnect*'; MinLevel = 3; Description = 'Microsoft OneConnect - quan ly ket noi di dong' }
+    @{ Pattern = '*Microsoft.OutlookForWindows*'; MinLevel = 3; Description = 'Outlook moi (Outlook for Windows) - cai lai tu Store neu dung mail cong ty bang Outlook nay' }
+    @{ Pattern = '*Microsoft.PowerAutomateDesktop*'; MinLevel = 3; Description = 'Power Automate Desktop cai san - bo qua muc nay trong GUI neu ban dung automation' }
+    @{ Pattern = '*Microsoft.DevHome*'; MinLevel = 3; Description = 'Dev Home - dashboard cho lap trinh vien (bo qua muc nay neu ban la dev)' }
+    @{ Pattern = '*Microsoft.MixedReality.Portal*'; MinLevel = 3; Description = 'Mixed Reality Portal - khong dung neu khong co HOLOLENS/VR WMR' }
+    @{ Pattern = '*Microsoft.WindowsMaps*'; MinLevel = 3; Description = 'Windows Maps - ban do da bi Microsoft khai tu' }
+    @{ Pattern = '*Microsoft.Wallet*'; MinLevel = 3; Description = 'Microsoft Wallet - vi dang so' }
+    @{ Pattern = '*Microsoft.OneConnect*'; MinLevel = 3; Description = 'Microsoft OneConnect - quan ly ket noi di dong' }
 
     @{ Pattern = '*Microsoft.GamingApp*'; MinLevel = 4; Description = '[INSANE] Xbox app moi - se mat PC Game Pass' }
-    @{ Pattern = '*Xbox.TCUI*'; MinLevel = 4; Description = '[INSANE] Xbox TCUI - thanh phan giao dien Xbox/Paladium' }
+    @{ Pattern = '*Microsoft.Xbox.TCUI*'; MinLevel = 4; Description = '[INSANE] Xbox TCUI - thanh phan giao dien Xbox/Paladium' }
     @{ Pattern = '*XboxSpeechToTextOverlay*'; MinLevel = 4; Description = '[INSANE] Xbox Speech-to-Text Overlay' }
-    @{ Pattern = '*XboxIdentityProvider*'; MinLevel = 4; Description = '[INSANE] Xbox Identity Provider - dang nhap Xbox' }
+    @{ Pattern = '*Microsoft.XboxIdentityProvider*'; MinLevel = 4; Description = '[INSANE] Xbox Identity Provider - dang nhap Xbox' }
     @{ Pattern = '*XboxGameOverlay*'; MinLevel = 4; Description = '[INSANE] Xbox Game Bar Overlay (ban cu XboxGameOverlay) - mat luon Game Bar' }
     @{ Pattern = '*XboxGamingOverlay*'; MinLevel = 4; Description = '[INSANE] Xbox Game Bar (XboxGamingOverlay - ban Win11 hien tai) - mat luon Game Bar' }
-    @{ Pattern = '*WindowsStore*'; MinLevel = 4; Description = '[INSANE] Microsoft Store - khong cai duoc ung dung tu Store nua (can cai lai thu cong neu doi y)' }
-    @{ Pattern = '*StorePurchaseApp*'; MinLevel = 4; Description = '[INSANE] Store Purchase App - xu ly thanh toan/mua ung dung trong Store' }
-    @{ Pattern = '*Windows.Search*'; MinLevel = 4; Description = '[INSANE] Windows Search app - Start menu se khong tim kiem duoc ung dung' }
-    @{ Pattern = '*MicrosoftEdge*'; MinLevel = 4; Description = '[INSANE] Microsoft Edge (provisioned) - WebView2 runtime van duoc BAO VE, khong bi xoa' }
+    @{ Pattern = '*Microsoft.WindowsStore*'; MinLevel = 4; Description = '[INSANE] Microsoft Store - khong cai duoc ung dung tu Store nua (can cai lai thu cong neu doi y)' }
+    @{ Pattern = '*Microsoft.StorePurchaseApp*'; MinLevel = 4; Description = '[INSANE] Store Purchase App - xu ly thanh toan/mua ung dung trong Store' }
+    @{ Pattern = '*Microsoft.Windows.Search*'; MinLevel = 4; Description = '[INSANE] Windows Search app - Start menu se khong tim kiem duoc ung dung' }
+    @{ Pattern = '*Microsoft.MicrosoftEdge*'; MinLevel = 4; Description = '[INSANE] Microsoft Edge (provisioned) - WebView2 runtime van duoc BAO VE, khong bi xoa' }
 )
 
 # =====================================================================
@@ -888,7 +888,7 @@ function New-BackupSet {
     # --- Luu DNS goc (chi khi se doi DNS) ---
     if ($Script:DnsFlag) {
         try {
-            $dnsBackup = @(Get-NetAdapter -Physical -ErrorAction Stop | ForEach-Object {
+            $dnsBackup = @(Get-DnsTargetAdapters | ForEach-Object {
                 $cfg = Get-DnsClientServerAddress -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
                 @{ InterfaceAlias = $_.Name; InterfaceIndex = $_.InterfaceIndex; ServerAddresses = @($cfg.ServerAddresses) }
             })
@@ -1053,10 +1053,18 @@ function Invoke-ServiceTweaksApply {
         }
         try {
             Set-Service -Name $svc.Name -StartupType $svc.StartupType -ErrorAction Stop
+            $stopWarning = $null
             if ($svc.StartupType -eq 'Disabled' -and $existing.Status -eq 'Running') {
-                try { Stop-Service -Name $svc.Name -Force -ErrorAction Stop } catch { }
+                try { Stop-Service -Name $svc.Name -Force -ErrorAction Stop }
+                catch { $stopWarning = $_.Exception.Message }
             }
-            Write-Log "Da set service $($svc.Name) = $($svc.StartupType) | $($svc.Description)" 'Success'
+            if ($stopWarning) {
+                # Khong bao thanh cong tron: StartupType da Disabled nhung service van dang chay (se tu dung sau reboot)
+                Write-Log "Da set service $($svc.Name) = $($svc.StartupType) nhung CHUA dung duoc (se dung sau reboot): $stopWarning | $($svc.Description)" 'Warn'
+            }
+            else {
+                Write-Log "Da set service $($svc.Name) = $($svc.StartupType) | $($svc.Description)" 'Success'
+            }
         }
         catch {
             # Du phong bang sc.exe khi Set-Service bi chan
@@ -1181,6 +1189,24 @@ function Invoke-CommandTweaksApply {
     }
 }
 
+function Get-DnsTargetAdapters {
+    # Chi card vat ly co default route (IPv4 0.0.0.0/0 hoac IPv6 ::/0) - tranh dung VPN/adapter phu khong lien quan.
+    # Khong tim duoc default route nao thi fallback moi card vat ly dang Up nhu truoc.
+    $physicalUp = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
+    $routeIndexes = @()
+    try {
+        $routeIndexes = @(Get-NetRoute -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0', '::/0') } |
+            Select-Object -ExpandProperty InterfaceIndex -Unique)
+    }
+    catch { }
+    if ($routeIndexes.Count -gt 0) {
+        $targeted = @($physicalUp | Where-Object { $routeIndexes -contains $_.InterfaceIndex })
+        if ($targeted.Count -gt 0) { return $targeted }
+    }
+    return $physicalUp
+}
+
 function Invoke-OptionalDnsApply {
     if (-not $Script:DnsFlag) { return }
     Write-Log '--- DNS Cloudflare (tuy chon duoc tick) ---'
@@ -1189,7 +1215,7 @@ function Invoke-OptionalDnsApply {
         return
     }
     try {
-        $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+        $adapters = @(Get-DnsTargetAdapters)
         foreach ($ad in $adapters) {
             try {
                 Set-DnsClientServerAddress -InterfaceIndex $ad.InterfaceIndex -ServerAddresses @('1.1.1.1', '1.0.0.1') -ErrorAction Stop

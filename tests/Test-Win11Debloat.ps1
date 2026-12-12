@@ -388,6 +388,23 @@ Assert-True 'GUI xac nhan Insane theo muc duoc tick' ($scriptTextNow -match 'has
 Assert-True 'Scheduled tasks nam trong tab Gaming de bo tick duoc' ($scriptTextNow -match [regex]::Escape("Kind = 'Task'"))
 Assert-True 'Co chan Appx tren host thieu Get-AppxPackage (pwsh7)' ($scriptTextNow -match [regex]::Escape('Get-Command Get-AppxPackage'))
 
+# 15) Patched v1.0.4: pattern hep theo publisher (audit voi Appx that tren may), DNS default-route, Stop-Service khong nuot loi
+$todosItem104 = $Script:AppxTweaks | Where-Object { $_.Description -match 'To Do' } | Select-Object -First 1
+$walletItem104 = $Script:AppxTweaks | Where-Object { $_.Description -match 'Wallet' } | Select-Object -First 1
+$oneConnectItem104 = $Script:AppxTweaks | Where-Object { $_.Description -match 'OneConnect' } | Select-Object -First 1
+Assert-True 'Pattern Todos/Wallet/OneConnect da thu hep theo Microsoft.*' `
+    (($todosItem104.Pattern -eq '*Microsoft.Todos*') -and ($walletItem104.Pattern -eq '*Microsoft.Wallet*') -and ($oneConnectItem104.Pattern -eq '*Microsoft.OneConnect*'))
+$tikTokItem104 = $Script:AppxTweaks | Where-Object { $_.Description -match 'TikTok' } | Select-Object -First 1
+$edgeItem104 = $Script:AppxTweaks | Where-Object { $_.Description -match 'Microsoft Edge \(provisioned\)' } | Select-Object -First 1
+Assert-True 'Pattern TikTok/Edge da thu hep theo publisher that' `
+    (($tikTokItem104.Pattern -eq '*BytedancePte.Ltd.TikTok*') -and ($edgeItem104.Pattern -eq '*Microsoft.MicrosoftEdge*'))
+Assert-True 'DNS target loc theo default route IPv4 + IPv6' `
+    (($scriptTextNow -match [regex]::Escape('0.0.0.0/0')) -and ($scriptTextNow -match [regex]::Escape('::/0')) -and ($scriptTextNow -match 'Get-DnsTargetAdapters'))
+$dnsHelperOk = $true
+try { $null = @(Get-DnsTargetAdapters) } catch { $dnsHelperOk = $false }
+Assert-True 'Get-DnsTargetAdapters chay duoc tren may nay' $dnsHelperOk
+Assert-True 'Stop-Service that bai duoc bao Warn chu khong nuot loi' ($scriptTextNow -match 'CHUA dung duoc')
+
 Write-Host ''
 Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })
 if ($script:Fail -gt 0) {

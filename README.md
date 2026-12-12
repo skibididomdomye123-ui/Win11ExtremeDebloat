@@ -13,10 +13,10 @@ Gỡ ứng dụng rác cài sẵn (Bing News, Clipchamp, Widgets, Copilot, Candy
 Mở **PowerShell** (không cần mở sẵn quyền Admin, script sẽ tự xin quyền), dán nguyên dòng này rồi Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.3/Win11Debloat.ps1 | iex
+irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.4/Win11Debloat.ps1 | iex
 ```
 
-GUI sẽ mở với preset **Extreme** được tick sẵn. Tick thêm **Dry‑Run** ở lần đầu để xem trước mọi thay đổi, ưng ý mới bỏ tick Dry‑Run và nhấn **ÁP DỤNG**. (One-liner ghim theo tag `v1.0.3` để bản chạy luôn khớp bản Release.)
+GUI sẽ mở với preset **Extreme** được tick sẵn. Tick thêm **Dry‑Run** ở lần đầu để xem trước mọi thay đổi, ưng ý mới bỏ tick Dry‑Run và nhấn **ÁP DỤNG**. (One-liner ghim theo tag `v1.0.4` để bản chạy luôn khớp bản Release.)
 
 > Thích tải file về máy cho chắc? Xuống mục [Releases](https://github.com/skibididomdomye123-ui/Win11ExtremeDebloat/releases) tải `Win11ExtremeDebloat-v1.0.0.zip` (chỉ gồm 2 file `.bat` + `.ps1`), giải nén rồi double-click `Run-Win11Debloat.bat`.
 

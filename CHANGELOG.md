@@ -4,6 +4,25 @@ Mọi thay đổi đáng chú ý của dự án đều được ghi ở đây.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/), dự án theo
 [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.0.4] - 2026-12-12
+
+### Fixed
+- **Stop-Service nuốt lỗi:** nếu đặt StartupType thành công nhưng dừng service thất bại, nay báo Warn rõ
+  ("CHUA dung duoc (se dung sau reboot)") thay vì log Success trọn vẹn.
+- **DNS theo default-route:** tùy chọn DNS Cloudflare nay chỉ áp cho card vật lý có default route
+  (`0.0.0.0/0` hoặc `::/0`), không còn đổi mọi card vật lý đang Up; backup DNS cũng chỉ lưu các card đó.
+  Không tìm thấy default route nào thì fallback về mọi card vật lý đang Up như trước.
+- **Thu hẹp pattern Appx theo publisher thật** (đã đối chiếu với danh sách gói thật trên máy: 101 gói,
+  không có match nhầm, các gói đích vẫn bắt đúng): `*Todos*`→`*Microsoft.Todos*`, `*Wallet*`→`*Microsoft.Wallet*`,
+  `*OneConnect*`→`*Microsoft.OneConnect*`, `*TikTok*`→`*BytedancePte.Ltd.TikTok*`,
+  `*MicrosoftEdge*`→`*Microsoft.MicrosoftEdge*`, `*BingNews*`/`*BingWeather*` theo `Microsoft.*`,
+  Clipchamp/Spotify theo publisher, CandyCrush theo `*CandyCrushSaga*`, và các mục GetHelp/FeedbackHub/Skype/Tips/Widgets/Outlook/PowerAutomate/DevHome/Maps/Store/Search/Xbox TCUI/IdentityProvider đều thêm tiền tố publisher.
+- One-liner ghim theo tag mới; ghi chú trong file `.bat` về cách truyền tham số có khoảng trắng
+  (đã kiểm chứng `%*` giữ nguyên dấu ngoặc kép).
+
+### Tests
+- Thêm test hồi quy cho pattern đã thu hẹp, bộ lọc DNS default-route (IPv4+IPv6) và cảnh báo Stop-Service. Tổng: 71 test.
+
 ## [1.0.3] - 2026-12-12
 
 ### Fixed
