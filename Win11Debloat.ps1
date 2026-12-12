@@ -13,7 +13,7 @@
     vao thu muc backups\<thoi gian>-<preset>\ de co the Restore lai.
 
     Cach de nhat: double-click Run-Win11Debloat.bat (tu xin quyen Admin, mo GUI).
-    Chay nhanh 1 dong (khong can tai file): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/main/Win11Debloat.ps1 | iex
+    Chay nhanh 1 dong (khong can tai file, ghim theo tag v1.0.3): irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.3/Win11Debloat.ps1 | iex
     CLI: .\Win11Debloat.ps1 -Preset Extreme -NoGui
          .\Win11Debloat.ps1 -Preset Extreme -NoGui -DryRun
          .\Win11Debloat.ps1 -Restore
@@ -71,7 +71,7 @@ param(
     [switch]$LibraryMode
 )
 
-$Script:ScriptVersion = '1.0.2'
+$Script:ScriptVersion = '1.0.3'
 # Pang tham so cua SCRIPT ngay tai top-level. Luu y: $PSBoundParameters ben trong mot function la cua CHINH function do
 # (luon rong), nen Invoke-SelfElevateIfNeeded truoc day lam mat het tham so khi mo lai cua so Admin (vd -Restore chi mo GUI).
 $Script:BoundParams = $PSBoundParameters
@@ -89,7 +89,7 @@ $Script:GuiLogCallback = $null
 # Thu muc goc cua script. Khi chay qua irm | iex khong co file tren dia -> dung Desktop (backup se nam o Desktop\backups).
 $Script:ScriptRootPath = if ($PSScriptRoot) { $PSScriptRoot } elseif ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { [Environment]::GetFolderPath('Desktop') }
 # URL nguon de tu khoi dong lai khi chay qua irm | iex (khong co file .ps1 tren dia).
-$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/main/Win11Debloat.ps1'
+$Script:SourceUrl = 'https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.3/Win11Debloat.ps1'
 
 # Cac service KHONG BAO GIO duoc dung toi o bat ky preset nao (dung vao la Windows chet).
 $Script:NeverDisableServices = @(
@@ -253,7 +253,7 @@ $Script:AppxTweaks = @(
     @{ Pattern = '*SkypeApp*'; MinLevel = 1; Description = 'Skype (da ngung phat trien, thay bang Teams)' }
     @{ Pattern = '*Getstarted*'; MinLevel = 1; Description = 'Tips / Get Started - meo lan dau cai Windows' }
 
-    @{ Pattern = '*Teams*'; MinLevel = 3; Description = 'Teams moi (MSTeams) cai san cung Windows - dung chung cho ca tai khoan cong ty/truong hoc lan ca nhan; bo tick muc nay trong GUI neu ban dung Teams cong ty' }
+    @{ Pattern = '*MSTeams*'; MinLevel = 3; Description = 'Teams moi (MSTeams) cai san cung Windows - dung chung cho ca tai khoan cong ty/truong hoc lan ca nhan; bo tick muc nay trong GUI neu ban dung Teams cong ty' }
     @{ Pattern = '*549981C3F5F10*'; MinLevel = 2; Description = 'Cortana - tro ly ao da bi Microsoft khai tu phan lon' }
     @{ Pattern = '*Microsoft.XboxApp*'; MinLevel = 2; Description = 'Xbox App ban cu (legacy) - ban moi la Microsoft.GamingApp o preset Insane' }
     @{ Pattern = '*Todos*'; MinLevel = 2; Description = 'Microsoft To Do - ung dung ghi viec (cai lai duoc tu Store neu can)' }
@@ -291,7 +291,7 @@ $Script:RegistryTweaks = @(
     @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'Start_TrackProgs'; Value = 0; Type = 'DWord'; MinLevel = 1; Category = 'Explorer'; Description = 'Dung theo doi ung dung hay chay trong Start menu' }
 
     # ---- Privacy / quang cao (Balanced+) ----
-    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat telemetry - muc gui du lieu chan doan thap nhat (AllowTelemetry=0)' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat telemetry - muc gui du lieu chan doan thap nhat (AllowTelemetry=0; tren ban Home Windows co the bo qua muc 0)' }
     @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo'; Name = 'Enabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat Advertising ID - dung theo doi quang cao ca nhan hoa' }
     @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy'; Name = 'TailoredExperiencesWithDiagnosticDataEnabled'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat trai nghiem ca nhan hoa dua tren du lieu chan doan' }
     @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name = 'EnableActivityFeed'; Value = 0; Type = 'DWord'; MinLevel = 2; Category = 'Privacy'; Description = 'Tat Activity Feed (dong thoi gian hoat dong)' }
@@ -476,6 +476,11 @@ function ConvertTo-RegistryValue {
         }
         throw "Gia tri DWORD ngoai pham vi Int32/UInt32: $Value"
     }
+    if ($Type -eq 'QWord') {
+        try { return [uint64]$Value } catch { return [long]$Value }
+    }
+    if ($Type -eq 'Binary') { return $Value }
+    if ($Type -eq 'MultiString') { return @($Value | ForEach-Object { [string]$_ }) }
     return [string]$Value
 }
 
@@ -505,8 +510,15 @@ function Remove-RegistryValueSafe {
         # Remove-ItemProperty KHONG xoa duoc gia tri mac dinh (da kiem chung: bao "Property does not exist"
         # du gia tri ton tai) -> phai xu ly rieng:
         if (-not $KeyExisted) {
-            # Key do tweak tao ra (vd InprocServer32 cua menu chuot phai co dien): xoa ca key thi moi tat han duoc tweak.
-            Remove-Item -Path $Path -Recurse -Force -ErrorAction Stop
+            # Key do tweak tao ra (vd InprocServer32): xoa gia tri mac dinh truoc,
+            # roi chi xoa ca key neu key da rong (giu lai key neu reg-import vua khoi phuc value khac, vd backup cu).
+            $nativePath2 = ConvertTo-NativeRegistryPath -Path $Path
+            & reg.exe delete $nativePath2 /ve /f | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "reg delete /ve that bai (exit $LASTEXITCODE) cho $Path" }
+            $itemNow = Get-Item -Path $Path -ErrorAction SilentlyContinue
+            if ($itemNow -and $itemNow.SubKeyCount -eq 0 -and $itemNow.ValueCount -eq 0) {
+                Remove-Item -Path $Path -Recurse -Force -ErrorAction Stop
+            }
         }
         else {
             # Key da co san tu truoc, chi chua co gia tri mac dinh: xoa rieng default bang reg.exe /ve, giu nguyen key + value khac.
@@ -611,6 +623,10 @@ function Restore-ScheduledTaskStates {
             $t = Get-ScheduledTask -TaskPath $rec.TaskPath -TaskName $rec.TaskName -ErrorAction Stop
             if ([string]$rec.State -ieq 'Disabled') {
                 Disable-ScheduledTask -InputObject $t -Confirm:$false -ErrorAction Stop | Out-Null
+            }
+            elseif ([string]$rec.State -ieq 'Hidden') {
+                # State Hidden vua an vua chay - khong dung Enable de tranh lam lo task dang bi an
+                Write-Log "Task dang Hidden, giu nguyen khong Enable: $full" 'Info'
             }
             else {
                 Enable-ScheduledTask -InputObject $t -Confirm:$false -ErrorAction Stop | Out-Null
@@ -763,7 +779,7 @@ function New-BackupSet {
     # Backup LAN DAU tien la BASELINE goc. Neu chay Apply nhieu lan, backup moi nhat se chua trang thai
     # da bi sua o lan truoc -> Restore mac dinh phai tro ve baseline, khong phai backup moi nhat.
     $isBaseline = -not (Test-HasBaselineBackup -Root $root)
-    $folderName = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $PresetName
+    $folderName = '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmssfff'), $PresetName
     $dir = Join-Path $root $folderName
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     Write-Log "Tao thu muc backup: $dir"
@@ -780,10 +796,10 @@ function New-BackupSet {
     }
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $dir 'manifest.json') -Encoding UTF8
     if ($isBaseline) {
-        Write-Log 'Day la BASELINE goc (trang thai truoc moi thay doi) - Restore mac dinh se tro ve day.' 'Success'
+        Write-Log 'Day la backup dau tien (baseline). Restore mac dinh se hop nhat moi backup, moi muc lay trang thai goc som nhat.' 'Success'
     }
     else {
-        Write-Log 'Da co baseline goc tu truoc. Backup lan nay dung de undo rieng lan chay nay; Restore mac dinh (khong chi dinh -BackupPath) se ve baseline goc.' 'Warn'
+        Write-Log 'Da co backup dau tien tu truoc. Backup lan nay dung de undo rieng lan chay nay (-Restore -BackupPath <thu-muc>); Restore mac dinh hop nhat moi backup ve trang thai goc som nhat tung muc.' 'Warn'
     }
 
     # --- Luu gia tri registry goc + export .reg theo tung Path ---
@@ -803,13 +819,26 @@ function New-BackupSet {
         $key = "$($entry.Path)|$($entry.Name)"
         if ($seenReg.ContainsKey($key)) { continue }
         $seenReg[$key] = $true
-        $rec = @{ Path = $entry.Path; Name = $entry.Name; Type = $entry.Type; Existed = $false; Value = $null; KeyExisted = $false }
+        $rec = @{ Path = $entry.Path; Name = $entry.Name; Type = $entry.Type; Existed = $false; Value = $null; KeyExisted = $false; OriginalType = $null }
         if (Test-Path -Path $entry.Path) {
             $rec.KeyExisted = $true
             $props = Get-ItemProperty -Path $entry.Path -ErrorAction SilentlyContinue
             if ($null -ne $props -and ($props.PSObject.Properties.Name -contains $entry.Name)) {
                 $rec.Existed = $true
-                $rec.Value = [string]$props.$($entry.Name)
+                # Luu ca KIEM tra goc (String/DWord/QWord/Binary/...) de Restore khong doi kieu du lieu.
+                $keyItem = Get-Item -Path $entry.Path -ErrorAction SilentlyContinue
+                $kindName = if ($entry.Name -ieq '(Default)') { '' } else { $entry.Name }
+                try { $rec.OriginalType = [string]$keyItem.GetValueKind($kindName) } catch { $rec.OriginalType = $null }
+                $rawOrig = $keyItem.GetValue($kindName)
+                if ($rec.OriginalType -eq 'Binary') {
+                    $rec.Value = [Convert]::ToBase64String([byte[]]$rawOrig)
+                }
+                elseif ($rec.OriginalType -eq 'MultiString') {
+                    $rec.Value = @($rawOrig | ForEach-Object { [string]$_ })
+                }
+                else {
+                    $rec.Value = [string]$rawOrig
+                }
             }
         }
         $regOriginal += $rec
@@ -901,6 +930,10 @@ function Invoke-AppxRemoval {
         [string]$BackupDir
     )
     Write-Log '--- Debloat Appx ---'
+    if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
+        Write-Log 'Host hien tai KHONG co Get-AppxPackage (thuong la PowerShell 7): khong go duoc Appx o host nay. Hay chay bang Windows PowerShell 5.1 - file .bat hoac lenh irm se tu mo lai bang powershell.exe.' 'Warn'
+        return @()
+    }
     $removed = @()
 
     $installed = @()
@@ -1248,6 +1281,7 @@ $displayNames = @{
     'MicrosoftWindows.Client.WebExperience' = 'Windows Widgets'
     'Microsoft.MixedReality.Portal' = 'Mixed Reality Portal'
 }
+$failedRestore = 0
 foreach ($app in $apps) {
     Write-Host "Dang khoi phuc: $($app.Name)"
     $registered = $false
@@ -1271,22 +1305,163 @@ foreach ($app in $apps) {
     $display = $app.DisplayName
     if (-not $display -or $display -like 'ms-resource:*') { $display = $displayNames[$app.Name] }
     if (-not $display) { $display = $app.Name }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Write-Warning "  Khong co winget tren may nay - hay cai thu cong tu Microsoft Store: $display"
+        $failedRestore++
+        continue
+    }
     Write-Host "  Cai lai tu Microsoft Store (winget, ten hien thi: $display)"
     winget install --name $display --source msstore --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "  winget cai that bai (exit $LASTEXITCODE): $display"
+        $failedRestore++
+    }
 }
-Write-Host "Xong. App nao winget khong tim thay, hay cai thu cong tu Microsoft Store theo ten hien thi o tren."
+Write-Host "Xong. $failedRestore app khong khoi phuc duoc bang script nay - hay cai thu cong tu Microsoft Store theo ten hien thi o tren."
 '@
     $text = $header + "`n" + ($appLines -join "`n") + "`n" + $body
     Set-Content -Path (Join-Path $BackupDir 'Restore-Appx.ps1') -Value $text -Encoding UTF8
 }
 
+function Get-BackupFolders {
+    param([string]$Root = '')
+    if (-not $Root) {
+        try { $Root = Get-BackupRoot } catch { return @() }
+    }
+    return @(Get-ChildItem -Path $Root -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName 'manifest.json') } |
+        Sort-Object -Property LastWriteTime)
+}
+
 function Restore-Backup {
-    param([Parameter(Mandatory = $true)][string]$BackupPath)
-    Write-Log "===== RESTORE tu backup: $BackupPath ====="
+    param(
+        [string]$BackupPath = '',
+        [switch]$Aggregate,
+        [string]$BackupRoot = ''
+    )
+    Write-Log "===== RESTORE tu backup: $(if ($Aggregate) { 'hop nhat (aggregate)' } else { $BackupPath }) ====="
     if ($Script:IsDryRun) { Write-Log 'CHE DO DRY-RUN: chi xem truoc qua trinh restore.' 'Warn' }
 
+    # Xac dinh thu muc backup. Che do Aggregate hop nhat MOI backup theo thu tu cu -> moi:
+    # moi muc (registry/service/task/...) lay trang thai goc SOM NHAT tung duoc ghi nhan.
+    # Nho vay Restore mac dinh luon ve dung trang thai truoc lan chay dau tien, ke ca khi da Apply
+    # nhieu preset khac nhau theo thoi gian (baseline don le chi chua selection cua lan chay dau).
+    $folders = @()
+    if ($Aggregate) {
+        $folders = @(Get-BackupFolders -Root $BackupRoot | ForEach-Object { $_.FullName })
+        if ($folders.Count -eq 0) { throw 'Khong co backup nao de hop nhat.' }
+        Write-Log "Hop nhat $($folders.Count) thu muc backup (cu nhat -> moi nhat)."
+    }
+    else {
+        if (-not $BackupPath -or -not (Test-Path -Path $BackupPath) -or -not (Test-Path (Join-Path $BackupPath 'manifest.json'))) {
+            throw "Khong phai thu muc backup hop le (thieu manifest.json): $BackupPath"
+        }
+        $folders = @($BackupPath)
+    }
+    $appxOutDir = $folders[0]
+
+    # .reg import: moi ten file chi import tu thu muc cu nhat chua no
+    $regImportPaths = @()
+    $seenRegFile = @{}
+    foreach ($folder in $folders) {
+        foreach ($f in @(Get-ChildItem -Path $folder -Filter '*.reg' -File -ErrorAction SilentlyContinue)) {
+            if (-not $seenRegFile.ContainsKey($f.Name)) {
+                $seenRegFile[$f.Name] = $true
+                $regImportPaths += $f.FullName
+            }
+        }
+    }
+
+    # Hop nhat records: ban ghi som nhat cua tung muc thang
+    $mergedRegRecords = @(); $seenReg = @{}
+    $mergedSvcRecords = @(); $seenSvc = @{}
+    $mergedTaskRecords = @(); $seenTaskRec = @{}
+    $mergedDnsRecords = @(); $seenDns = @{}
+    $mergedRemoved = @(); $seenRemoved = @{}
+    $manifestPresets = @()
+    $hasPowerRec = $false; $powerGuid = $null
+    $hasFsRec = $false; $fsLastAccess = $null
+    $hasBcdRec = $false; $bcdState = $null
+    foreach ($folder in $folders) {
+        try {
+            $man = Get-Content -Path (Join-Path $folder 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($man.Preset) { $manifestPresets += [string]$man.Preset }
+        }
+        catch { }
+        $rp = Join-Path $folder 'registry-original-values.json'
+        if (Test-Path $rp) {
+            foreach ($rec in @(Read-JsonArrayFile -Path $rp)) {
+                $k = "$($rec.Path)|$($rec.Name)"
+                if (-not $seenReg.ContainsKey($k)) { $seenReg[$k] = $true; $mergedRegRecords += $rec }
+            }
+        }
+        $sp = Join-Path $folder 'services-backup.json'
+        if (Test-Path $sp) {
+            foreach ($rec in @(Read-JsonArrayFile -Path $sp)) {
+                if (-not $seenSvc.ContainsKey([string]$rec.Name)) { $seenSvc[[string]$rec.Name] = $true; $mergedSvcRecords += $rec }
+            }
+        }
+        $tp = Join-Path $folder 'scheduledtasks-backup.json'
+        if (Test-Path $tp) {
+            foreach ($rec in @(Read-JsonArrayFile -Path $tp)) {
+                $k = "$($rec.TaskPath)|$($rec.TaskName)"
+                if (-not $seenTaskRec.ContainsKey($k)) { $seenTaskRec[$k] = $true; $mergedTaskRecords += $rec }
+            }
+        }
+        $dp = Join-Path $folder 'dns-backup.json'
+        if (Test-Path $dp) {
+            foreach ($rec in @(Read-JsonArrayFile -Path $dp)) {
+                $k = if ($rec.InterfaceAlias) { [string]$rec.InterfaceAlias } else { 'IDX' + $rec.InterfaceIndex }
+                if (-not $seenDns.ContainsKey($k)) { $seenDns[$k] = $true; $mergedDnsRecords += $rec }
+            }
+        }
+        $appxP = Join-Path $folder 'removed-appx.json'
+        if (Test-Path $appxP) {
+            try {
+                foreach ($r in @(Read-JsonArrayFile -Path $appxP)) {
+                    $k = if ($r.PackageFullName) { [string]$r.PackageFullName } else { [string]$r.Name }
+                    if ($k -and -not $seenRemoved.ContainsKey($k)) { $seenRemoved[$k] = $true; $mergedRemoved += $r }
+                }
+            }
+            catch { }
+        }
+        if (-not $hasPowerRec) {
+            $pp = Join-Path $folder 'power-scheme-backup.json'
+            if (Test-Path $pp) {
+                try {
+                    $prec = Get-Content -Path $pp -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $powerGuid = [string]$prec.OriginalSchemeGuid
+                    $hasPowerRec = $true
+                }
+                catch { Write-Log ("Doc power-scheme-backup.json loi: {0}" -f $_.Exception.Message) 'Warn' }
+            }
+        }
+        if (-not $hasFsRec) {
+            $fp = Join-Path $folder 'fsutil-backup.json'
+            if (Test-Path $fp) {
+                try {
+                    $frec = Get-Content -Path $fp -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $fsLastAccess = $frec.DisableLastAccess
+                    $hasFsRec = $true
+                }
+                catch { Write-Log ("Doc fsutil-backup.json loi: {0}" -f $_.Exception.Message) 'Warn' }
+            }
+        }
+        if (-not $hasBcdRec) {
+            $bp = Join-Path $folder 'bcdedit-backup.json'
+            if (Test-Path $bp) {
+                try {
+                    $brec = Get-Content -Path $bp -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $bcdState = @{ Present = [bool]$brec.Present; Value = $brec.Value; Queried = [bool]$brec.Queried }
+                    $hasBcdRec = $true
+                }
+                catch { Write-Log ("Doc bcdedit-backup.json loi: {0}" -f $_.Exception.Message) 'Warn' }
+            }
+        }
+    }
+
     # 1) Registry .reg imports
-    $regFiles = @(Get-ChildItem -Path $BackupPath -Filter '*.reg' -File -ErrorAction SilentlyContinue)
+    $regFiles = @($regImportPaths | ForEach-Object { Get-Item -Path $_ })
     foreach ($f in $regFiles) {
         if ($Script:IsDryRun) {
             Write-Log "WOULD IMPORT registry backup: $($f.Name)"
@@ -1301,125 +1476,144 @@ function Restore-Backup {
         }
     }
 
-    # 2) Xoa registry value khong ton tai truoc do / dat lai gia tri goc
-    $regPath = Join-Path $BackupPath 'registry-original-values.json'
-    if (Test-Path $regPath) {
-        $records = @(Read-JsonArrayFile -Path $regPath)
-        foreach ($rec in $records) {
-            if ($Script:IsDryRun) {
-                if ($rec.Existed) { Write-Log "WOULD RESTORE registry $($rec.Path)\$($rec.Name) = $($rec.Value)" }
-                else { Write-Log "WOULD REMOVE registry value $($rec.Path)\$($rec.Name) (truoc do khong ton tai)" }
-            }
-            else {
-                try {
-                    if ($rec.Existed) {
-                        Set-RegistryValueSafe -Path $rec.Path -Name $rec.Name -Value $rec.Value -Type $rec.Type
+    # 2) Xoa registry value khong ton tai truoc do / dat lai gia tri goc (ke ca KIEM tra goc neu backup co luu)
+    foreach ($rec in $mergedRegRecords) {
+        if ($Script:IsDryRun) {
+            if ($rec.Existed) { Write-Log "WOULD RESTORE registry $($rec.Path)\$($rec.Name) = $($rec.Value)" }
+            else { Write-Log "WOULD REMOVE registry value $($rec.Path)\$($rec.Name) (truoc do khong ton tai)" }
+        }
+        else {
+            try {
+                if ($rec.Existed) {
+                    $restoreType = [string]$rec.Type
+                    if (($rec.PSObject.Properties.Name -contains 'OriginalType') -and ($rec.OriginalType -in @('String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord'))) {
+                        $restoreType = [string]$rec.OriginalType
                     }
-                    else {
-                        # Backup cu (truoc ban patched) khong co KeyExisted -> mac dinh $false (xoa ca key mac dinh, dung cho tweak '(Default)')
-                        $keyExisted = $false
-                        if ($rec.PSObject.Properties.Name -contains 'KeyExisted') { $keyExisted = [bool]$rec.KeyExisted }
-                        Remove-RegistryValueSafe -Path $rec.Path -Name $rec.Name -KeyExisted $keyExisted
+                    $restoreValue = $rec.Value
+                    if ($restoreType -eq 'Binary' -and $restoreValue -is [string]) {
+                        $restoreValue = [Convert]::FromBase64String($restoreValue)
                     }
+                    elseif ($restoreType -eq 'MultiString') {
+                        $restoreValue = @($restoreValue)
+                    }
+                    Set-RegistryValueSafe -Path $rec.Path -Name $rec.Name -Value $restoreValue -Type $restoreType
                 }
-                catch { Write-Log ("Restore registry that bai {0}\{1}: {2}" -f $rec.Path, $rec.Name, $_.Exception.Message) 'Warn' }
+                else {
+                    # Backup cu khong co KeyExisted -> mac dinh $false; ham xu ly (Default) se chi xoa key neu key da rong sau khi xoa default
+                    $keyExisted = $false
+                    if ($rec.PSObject.Properties.Name -contains 'KeyExisted') { $keyExisted = [bool]$rec.KeyExisted }
+                    Remove-RegistryValueSafe -Path $rec.Path -Name $rec.Name -KeyExisted $keyExisted
+                }
             }
+            catch { Write-Log ("Restore registry that bai {0}\{1}: {2}" -f $rec.Path, $rec.Name, $_.Exception.Message) 'Warn' }
         }
     }
 
-    # 3) Services ve StartMode goc
-    $svcPath = Join-Path $BackupPath 'services-backup.json'
-    if (Test-Path $svcPath) {
-        $svcRecords = @(Read-JsonArrayFile -Path $svcPath)
-        $map = @{ Auto = 'Automatic'; Automatic = 'Automatic'; Manual = 'Manual'; Disabled = 'Disabled'; Demand = 'Manual' }
-        foreach ($rec in $svcRecords) {
-            if (-not $rec.Existed) { continue }
-            $target = $map[[string]$rec.StartMode]
-            if (-not $target) { continue }
-            if ($Script:NeverDisableServices -contains $rec.Name -and $target -eq 'Disabled') { continue }
-            if ($Script:IsDryRun) {
-                Write-Log "WOULD RESTORE SERVICE $($rec.Name) StartupType=$target"
-            }
-            else {
-                try {
+    # 3) Services ve StartMode goc (ke ca Boot/System qua sc.exe, khong bo qua im lang)
+    $svcMap = @{ Auto = 'Automatic'; Automatic = 'Automatic'; Manual = 'Manual'; Disabled = 'Disabled'; Demand = 'Manual' }
+    foreach ($rec in $mergedSvcRecords) {
+        if (-not $rec.Existed) { continue }
+        $isBootSystem = ([string]$rec.StartMode -in @('Boot', 'System'))
+        $target = $svcMap[[string]$rec.StartMode]
+        if (-not $isBootSystem -and -not $target) {
+            Write-Log "StartMode goc khong xu ly duoc: $($rec.Name) = $($rec.StartMode) (bo qua)" 'Warn'
+            continue
+        }
+        if ($Script:NeverDisableServices -contains $rec.Name -and $target -eq 'Disabled') { continue }
+        if ($Script:IsDryRun) {
+            Write-Log "WOULD RESTORE SERVICE $($rec.Name) StartupType=$(if ($isBootSystem) { $rec.StartMode } else { $target })"
+        }
+        else {
+            try {
+                if ($isBootSystem) {
+                    & sc.exe config $rec.Name start= ([string]$rec.StartMode).ToLower() | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "sc.exe config tra exit code $LASTEXITCODE" }
+                }
+                else {
                     Set-Service -Name $rec.Name -StartupType $target -ErrorAction Stop
-                    if ($target -ne 'Disabled' -and $rec.State -eq 'Running') {
-                        Start-Service -Name $rec.Name -ErrorAction SilentlyContinue
-                    }
-                    Write-Log "Da khoi phuc service $($rec.Name) = $target" 'Success'
                 }
-                catch { Write-Log ("Khoi phuc service that bai {0}: {1}" -f $rec.Name, $_.Exception.Message) 'Warn' }
+                if ($target -ne 'Disabled' -and $rec.State -eq 'Running') {
+                    try { Start-Service -Name $rec.Name -ErrorAction Stop }
+                    catch { Write-Log ("Khong start lai duoc service {0}: {1}" -f $rec.Name, $_.Exception.Message) 'Warn' }
+                }
+                Write-Log "Da khoi phuc service $($rec.Name) = $(if ($isBootSystem) { $rec.StartMode } else { $target })" 'Success'
             }
+            catch { Write-Log ("Khoi phuc service that bai {0}: {1}" -f $rec.Name, $_.Exception.Message) 'Warn' }
         }
     }
 
-    # 4) DNS goc
-    $dnsPath = Join-Path $BackupPath 'dns-backup.json'
-    if ((Test-Path $dnsPath) -and (-not $Script:IsDryRun)) {
+    # 4) DNS goc (khop theo TEN card mang truoc - InterfaceIndex co the da thay doi sau reboot)
+    foreach ($rec in $mergedDnsRecords) {
+        $targetIdx = [int]$rec.InterfaceIndex
         try {
-            $dnsRecords = @(Read-JsonArrayFile -Path $dnsPath)
-            foreach ($rec in $dnsRecords) {
-                $idx = [int]$rec.InterfaceIndex
-                $addrs = @($rec.ServerAddresses | Where-Object { $_ })
-                if ($addrs.Count -gt 0) {
-                    Set-DnsClientServerAddress -InterfaceIndex $idx -ServerAddresses $addrs -ErrorAction SilentlyContinue
-                    Write-Log "Da khoi phuc DNS cho InterfaceIndex $idx" 'Success'
-                }
-            }
+            $adNow = Get-NetAdapter -Name ([string]$rec.InterfaceAlias) -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($adNow) { $targetIdx = [int]$adNow.InterfaceIndex }
         }
-        catch { Write-Log ("Khoi phuc DNS loi: {0}" -f $_.Exception.Message) 'Warn' }
-    }
-    elseif (Test-Path $dnsPath) {
-        Write-Log 'WOULD RESTORE DNS goc cho cac card mang da luu.'
+        catch { }
+        $addrs = @($rec.ServerAddresses | Where-Object { $_ })
+        if ($addrs.Count -eq 0) { continue }
+        if ($Script:IsDryRun) {
+            Write-Log "WOULD RESTORE DNS cho $($rec.InterfaceAlias) (index $targetIdx): $($addrs -join ', ')"
+            continue
+        }
+        try {
+            Set-DnsClientServerAddress -InterfaceIndex $targetIdx -ServerAddresses $addrs -ErrorAction Stop
+            Write-Log "Da khoi phuc DNS cho $($rec.InterfaceAlias) (index $targetIdx)" 'Success'
+        }
+        catch { Write-Log ("Khoi phuc DNS that bai {0}: {1}" -f $rec.InterfaceAlias, $_.Exception.Message) 'Warn' }
     }
 
     # 4b) Scheduled tasks ve trang thai goc (bat lai task da tat o buoc Apply)
-    $taskBackupPath = Join-Path $BackupPath 'scheduledtasks-backup.json'
-    if (Test-Path $taskBackupPath) {
-        $taskRecords = @(Read-JsonArrayFile -Path $taskBackupPath)
-        Restore-ScheduledTaskStates -Records $taskRecords
+    if ($mergedTaskRecords.Count -gt 0) {
+        Restore-ScheduledTaskStates -Records $mergedTaskRecords
     }
 
     # 4c) Power plan goc
-    $powerBackupPath = Join-Path $BackupPath 'power-scheme-backup.json'
-    if (Test-Path $powerBackupPath) {
-        try {
-            $powerRec = Get-Content -Path $powerBackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            Restore-PowerScheme -Guid ([string]$powerRec.OriginalSchemeGuid)
-        }
-        catch { Write-Log ("Doc power-scheme-backup.json loi: {0}" -f $_.Exception.Message) 'Warn' }
-    }
+    if ($hasPowerRec) { Restore-PowerScheme -Guid $powerGuid }
 
     # 4d) fsutil disablelastaccess goc
-    $fsutilBackupPath = Join-Path $BackupPath 'fsutil-backup.json'
-    if (Test-Path $fsutilBackupPath) {
-        try {
-            $fsRec = Get-Content -Path $fsutilBackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            Restore-DisableLastAccessValue -Value $fsRec.DisableLastAccess
-        }
-        catch { Write-Log ("Doc fsutil-backup.json loi: {0}" -f $_.Exception.Message) 'Warn' }
-    }
+    if ($hasFsRec) { Restore-DisableLastAccessValue -Value $fsLastAccess }
 
     # 4e) bcdedit disabledynamictick goc
-    $bcdBackupPath = Join-Path $BackupPath 'bcdedit-backup.json'
-    if (Test-Path $bcdBackupPath) {
-        try {
-            $bcdRec = Get-Content -Path $bcdBackupPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            Restore-DynamicTickState -State @{ Present = [bool]$bcdRec.Present; Value = $bcdRec.Value; Queried = [bool]$bcdRec.Queried }
+    if ($hasBcdRec) { Restore-DynamicTickState -State $bcdState }
+
+    # 5) OneDrive: chi khi backup tu Insane va OneDrive thuc su dang thieu tren may
+    if ($manifestPresets -contains 'Insane') {
+        $odExe = Join-Path $env:LOCALAPPDATA 'Microsoft\OneDrive\OneDrive.exe'
+        if (-not (Test-Path $odExe)) {
+            $odSetup = $null
+            foreach ($cand in @("$env:SystemRoot\SysWOW64\OneDriveSetup.exe", "$env:SystemRoot\System32\OneDriveSetup.exe")) {
+                if (Test-Path $cand) { $odSetup = $cand; break }
+            }
+            if ($Script:IsDryRun) {
+                if ($odSetup) { Write-Log "WOULD RUN cai lai OneDrive tu: $odSetup" }
+                else { Write-Log 'WOULD CANH BAO: OneDrive dang thieu va khong tim thay OneDriveSetup de cai lai.' }
+            }
+            elseif ($odSetup) {
+                try {
+                    $odRestoreProc = Start-Process -FilePath $odSetup -PassThru -NoNewWindow -ErrorAction Stop
+                    $odRestoreProc.WaitForExit()
+                    if ($odRestoreProc.ExitCode -ne 0) { throw "OneDriveSetup tra exit code $($odRestoreProc.ExitCode)" }
+                    Write-Log 'Da cai lai OneDrive tu OneDriveSetup co san tren may.' 'Success'
+                }
+                catch { Write-Log ("Cai lai OneDrive that bai: {0}" -f $_.Exception.Message) 'Warn' }
+            }
+            else {
+                Write-Log 'OneDrive dang thieu va khong tim thay OneDriveSetup.exe - hay tai OneDriveSetup tu Microsoft roi cai thu cong.' 'Warn'
+            }
         }
-        catch { Write-Log ("Doc bcdedit-backup.json loi: {0}" -f $_.Exception.Message) 'Warn' }
     }
 
-    # 5) Appx: sinh script cai lai (best-effort, noi ro gioi han)
-    $removedPath = Join-Path $BackupPath 'removed-appx.json'
-    $removed = @()
-    if (Test-Path $removedPath) {
-        try { $removed = @(Read-JsonArrayFile -Path $removedPath) } catch { $removed = @() }
+    # 6) Appx: sinh script cai lai (best-effort, noi ro gioi han). DryRun KHONG ghi file.
+    if ($Script:IsDryRun) {
+        Write-Log "WOULD GENERATE Restore-Appx.ps1 tai $appxOutDir ($($mergedRemoved.Count) app da go) - DryRun khong ghi file."
     }
-    New-AppxRestoreScript -BackupDir $BackupPath -Removed $removed
-    Write-Log "Da sinh script cai lai Appx: $(Join-Path $BackupPath 'Restore-Appx.ps1') ($($removed.Count) app da go)"
+    else {
+        New-AppxRestoreScript -BackupDir $appxOutDir -Removed $mergedRemoved
+        Write-Log "Da sinh script cai lai Appx: $(Join-Path $appxOutDir 'Restore-Appx.ps1') ($($mergedRemoved.Count) app da go)"
+    }
     Write-Log 'Luu y: Appx khong tu khoi phuc 100% bang script. Neu can khoi phuc tuyet doi, dung System Restore (rstrui.exe) va chon moc Win11Debloat gan nhat truoc khi chay.' 'Warn'
-    Write-Log 'Luu y: neu preset Insane da go OneDrive, Restore khong tu cai lai OneDrive duoc (hay chay lai OneDriveSetup tu Microsoft hoac dung Restore Point cua Windows).' 'Warn'
+    Write-Log 'Luu y: OneDrive chi duoc cai lai tu dong khi may con san OneDriveSetup.exe (xem buoc 5 o tren); neu khong co, hay tai OneDriveSetup tu Microsoft hoac dung Restore Point cua Windows.' 'Warn'
     Write-Log '===== RESTORE HOAN TAT - nen khoi dong lai may =====' 'Success'
 }
 
@@ -1431,6 +1625,7 @@ $Script:GuiDataAppx = @()
 $Script:GuiDataRegistry = @()
 $Script:GuiDataServices = @()
 $Script:GuiDataGaming = @()
+$Script:GuiBusy = $false
 
 function Get-CheckedData {
     param(
@@ -1485,6 +1680,9 @@ function Refresh-GuiLists {
     foreach ($it in $Script:CommandTweaks) {
         $gamingData += @{ Kind = 'Command'; Item = $it }
     }
+    foreach ($it in $Script:ScheduledTaskTweaks) {
+        $gamingData += @{ Kind = 'Task'; Item = $it }
+    }
     $Script:GuiDataGaming = @($gamingData)
     for ($i = 0; $i -lt $Script:GuiDataGaming.Count; $i++) {
         $it = $Script:GuiDataGaming[$i].Item
@@ -1496,6 +1694,7 @@ function Refresh-GuiLists {
 
 function Invoke-GuiApply {
     $gui = $Script:Gui
+    if ($Script:GuiBusy) { Write-Log 'Dang co thao tac khac chay (Apply/Restore) - bo qua.' 'Warn'; return }
     $presetName = [string]$gui.ComboPreset.SelectedItem
     $level = Get-PresetLevel -PresetName $presetName
 
@@ -1509,11 +1708,12 @@ function Invoke-GuiApply {
     $gamingSel = @(Get-CheckedData -List $gui.ListGaming -Data $Script:GuiDataGaming)
 
     $cmdSel = @()
+    $taskSel = @()
     foreach ($g in $gamingSel) {
         if ($g.Kind -eq 'Registry') { $regSel += $g.Item }
         elseif ($g.Kind -eq 'Command') { $cmdSel += $g.Item }
+        elseif ($g.Kind -eq 'Task') { $taskSel += $g.Item }
     }
-    $taskSel = @($Script:ScheduledTaskTweaks | Where-Object { $_.MinLevel -le $level })
 
     $selection = @{
         Appx = $appxSel
@@ -1523,7 +1723,10 @@ function Invoke-GuiApply {
         Commands = @($cmdSel)
     }
 
-    if ($presetName -eq 'Insane' -and -not $Script:IsDryRun) {
+    # Bat buoc xac nhan kep neu co BAT KY muc Insane nao duoc tick (ke ca tick tay o preset thap hon)
+    $allSelected = @($appxSel) + @($regSel) + @($svcSel) + @($cmdSel) + @($taskSel)
+    $hasInsaneItems = (@($allSelected | Where-Object { $_.MinLevel -ge 4 }).Count -gt 0)
+    if ($hasInsaneItems -and -not $Script:IsDryRun) {
         $r1 = [System.Windows.Forms.MessageBox]::Show(
             "CANH BAO INSANE:`n`n- Tat Windows Update, Defender, Microsoft Store, Xbox app, Game Bar`n- Go OneDrive, tat Print Spooler (khong in duoc)`n- May co the mat Pan Game Pass va mot so tinh nang Windows`n`nBan chac chan muon tiep tuc?", 'Xac nhan INSANE (1/2)',
             [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
@@ -1534,7 +1737,10 @@ function Invoke-GuiApply {
         if ($r2 -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log 'Da huy preset Insane o xac nhan 2.' 'Warn'; return }
     }
 
+    $Script:GuiBusy = $true
     $gui.BtnApply.Enabled = $false
+    $gui.BtnRestore.Enabled = $false
+    $gui.ComboPreset.Enabled = $false
     $gui.Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     $gui.Progress.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
     try {
@@ -1555,20 +1761,26 @@ function Invoke-GuiApply {
         $gui.Progress.Value = 100
         $gui.Form.Cursor = [System.Windows.Forms.Cursors]::Default
         $gui.BtnApply.Enabled = $true
+        $gui.BtnRestore.Enabled = $true
+        $gui.ComboPreset.Enabled = $true
+        $Script:GuiBusy = $false
     }
 }
 
 function Invoke-GuiRestore {
     $gui = $Script:Gui
-    $latest = Get-DefaultRestoreBackup
-    if (-not $latest) {
+    if ($Script:GuiBusy) { Write-Log 'Dang co thao tac khac chay (Apply/Restore) - bo qua.' 'Warn'; return }
+    $folders = @(Get-BackupFolders)
+    if ($folders.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show('Chua co backup nao. Backup se duoc tao tu dong trong lan chay AP DUNG dau tien (khong phai Dry-Run).', 'Khong co backup', 'OK', 'Warning') | Out-Null
         return
     }
-    $r = [System.Windows.Forms.MessageBox]::Show("Khoi phuc tu backup mac dinh (baseline goc neu co):`n$latest`n`nRegistry, service, scheduled tasks, power plan va DNS se duoc tra lai trang thai goc. Appx se sinh script cai lai kem theo.`n`nTiep tuc?", 'Xac nhan Restore', 'YesNo', 'Question')
+    $r = [System.Windows.Forms.MessageBox]::Show("Khoi phuc MAC DINH tu $($folders.Count) thu muc backup (hop nhat): moi muc (registry, service, scheduled tasks, power plan, DNS...) se ve trang thai goc SOM NHAT tung duoc ghi nhan.`n`nTiep tuc?", 'Xac nhan Restore', 'YesNo', 'Question')
     if ($r -ne [System.Windows.Forms.DialogResult]::Yes) { return }
     $Script:IsDryRun = $gui.ChkDryRun.Checked
-    try { Restore-Backup -BackupPath $latest } catch { Write-Log ("Restore loi: {0}" -f $_.Exception.Message) 'Error' }
+    $Script:GuiBusy = $true
+    try { Restore-Backup -Aggregate } catch { Write-Log ("Restore loi: {0}" -f $_.Exception.Message) 'Error' }
+    finally { $Script:GuiBusy = $false }
 }
 
 function Show-DebloatGui {
@@ -1741,17 +1953,26 @@ function Invoke-Main {
     Initialize-Logging
 
     if ($Restore) {
-        $target = $BackupPath
-        if (-not $target) { $target = Get-DefaultRestoreBackup }
-        if (-not $target -or -not (Test-Path $target)) {
-            Write-Log 'Khong tim thay backup nao de Restore. Hay chay AP DUNG (khong phai Dry-Run) mot lan truoc.' 'Error'
-            return
-        }
         if (-not $Script:IsDryRun -and -not $ForceInsane -and [Environment]::UserInteractive) {
-            $confirm = Read-Host "Restore tu backup '$target'? Go Y de xac nhan"
+            if ($BackupPath) {
+                $confirm = Read-Host "Restore tu backup '$BackupPath'? Go Y de xac nhan"
+            }
+            else {
+                $confirm = Read-Host 'Restore mac dinh: hop nhat MOI backup, moi muc ve trang thai goc som nhat tuong ung. Go Y de xac nhan'
+            }
             if ($confirm -ne 'Y' -and $confirm -ne 'y') { Write-Log 'Da huy Restore.' 'Warn'; return }
         }
-        Restore-Backup -BackupPath $target
+        try {
+            if ($BackupPath) {
+                Restore-Backup -BackupPath $BackupPath
+            }
+            else {
+                Restore-Backup -Aggregate
+            }
+        }
+        catch {
+            Write-Log ("Restore loi: {0}" -f $_.Exception.Message) 'Error'
+        }
         return
     }
 

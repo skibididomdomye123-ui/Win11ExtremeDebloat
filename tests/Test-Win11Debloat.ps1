@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Bo test cho Win11Debloat.ps1: parse, an toan (critical services / protected Appx),
@@ -132,9 +132,11 @@ Assert-True 'Lenh tu nang quyen in-memory dung dang irm <url> | iex' `
     (($inMemCmd -like 'irm *') -and ($inMemCmd -like '*| iex') -and ($inMemCmd -match [regex]::Escape($Script:SourceUrl)))
 $inMemOk = $true
 try {
-    $codeText = [string](Get-Content -Path $scriptPath -Raw -Encoding UTF8)
-    $sb = [scriptblock]::Create($codeText)
-    & $sb -NoGui -DryRun -Preset Safe -ForceInsane *>$null
+    # Chay in-memory trong TIEN TRINH CON rieng de khong lam ban scope cua test ($Script:IsDryRun/BoundParams...)
+    $childCode = "`$code=[string](Get-Content -Path '$scriptPath' -Raw -Encoding UTF8); & ([scriptblock]::Create(`$code)) -NoGui -DryRun -Preset Safe -ForceInsane *>`$null"
+    $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($childCode))
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc *>$null
+    if ($LASTEXITCODE -ne 0) { $inMemOk = $false }
 }
 catch {
     $inMemOk = $false
@@ -234,7 +236,7 @@ finally {
     $Script:BoundParams = $oldBound
 }
 
-$teamsItem = $Script:AppxTweaks | Where-Object { $_.Pattern -eq '*Teams*' } | Select-Object -First 1
+$teamsItem = $Script:AppxTweaks | Where-Object { $_.Pattern -eq '*MSTeams*' } | Select-Object -First 1
 Assert-True 'Teams: chi o Extreme (3) va mo ta canh bao dung cong ty' ($teamsItem.MinLevel -eq 3 -and $teamsItem.Description -match 'cong ty')
 $endTaskItem = $Script:RegistryTweaks | Where-Object { $_.Name -eq 'TaskbarEndTask' } | Select-Object -First 1
 Assert-True 'TaskbarEndTask dung duoi TaskbarDeveloperSettings' ($endTaskItem.Path -like '*Advanced\TaskbarDeveloperSettings')
@@ -271,7 +273,7 @@ finally {
 # 13) Vong Applying -> Restore that tren registry nhap HKCU (bat loi JSON/restore neu con)
 $roundRoot = 'HKCU:\Software\Win11DebloatRoundTripTest'
 $roundBackupDir = $null
-# Section 10 chay scriptblock DryRun trong cung session scope lam $Script:IsDryRun dinh = $true -> phai tat lai de Apply that vao key nhap
+# Dam bao khong dinh DryRun tu cac section truoc (in-memory gio chay o tien trinh con, day chi la chot an toan)
 $Script:IsDryRun = $false
 try {
     if (Test-Path $roundRoot) { Remove-Item $roundRoot -Recurse -Force }
@@ -280,13 +282,15 @@ try {
     New-Item -Path $rk1 -Force | Out-Null
     New-ItemProperty -Path $rk1 -Name 'OrigVal' -Value 42 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $rk1 -Name '(Default)' -Value 'orig' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $rk1 -Name 'StringVal' -Value '5' -PropertyType String -Force | Out-Null
     $roundSelection = @{
         Appx = @()
         Registry = @(
             @{ Path = $rk1; Name = 'OrigVal'; Value = 99; Type = 'DWord'; MinLevel = 1; Category = 'Privacy'; Description = 'roundtrip' },
             @{ Path = $rk1; Name = 'NewVal'; Value = 7; Type = 'DWord'; MinLevel = 1; Category = 'Privacy'; Description = 'roundtrip' },
             @{ Path = $rk1; Name = '(Default)'; Value = 'changed'; Type = 'String'; MinLevel = 1; Category = 'Explorer'; Description = 'roundtrip' },
-            @{ Path = $rk2; Name = '(Default)'; Value = ''; Type = 'String'; MinLevel = 1; Category = 'Explorer'; Description = 'roundtrip' }
+            @{ Path = $rk2; Name = '(Default)'; Value = ''; Type = 'String'; MinLevel = 1; Category = 'Explorer'; Description = 'roundtrip' },
+            @{ Path = $rk1; Name = 'StringVal'; Value = 0; Type = 'DWord'; MinLevel = 1; Category = 'Privacy'; Description = 'roundtrip lech kieu goc' }
         )
         Services = @()
         ScheduledTasks = @()
@@ -303,6 +307,14 @@ try {
     Assert-True 'RoundTrip sau Restore: NewVal bi xoa' ($restoredProps.PSObject.Properties.Name -notcontains 'NewVal')
     Assert-True 'RoundTrip sau Restore: (Default) tro ve orig' (((Get-Item -Path $rk1).GetValue('')) -eq 'orig')
     Assert-True 'RoundTrip sau Restore: key2 khong ton tai truoc do bi xoa ca key' (-not (Test-Path $rk2))
+    Assert-True 'RoundTrip sau Restore: StringVal tro ve dung kieu String gia tri 5' `
+        (((Get-Item -Path $rk1).GetValueKind('StringVal') -eq 'String') -and ((Get-ItemProperty -Path $rk1).StringVal -eq '5'))
+    $genPath = Join-Path $roundBackupDir 'Restore-Appx.ps1'
+    if (Test-Path $genPath) { Remove-Item $genPath -Force }
+    $Script:IsDryRun = $true
+    Restore-Backup -BackupPath $roundBackupDir
+    $Script:IsDryRun = $false
+    Assert-True 'DryRun Restore khong ghi Restore-Appx.ps1' (-not (Test-Path $genPath))
 }
 catch {
     Write-Output ("  RoundTrip loi: {0}" -f $_.Exception.Message)
@@ -312,6 +324,69 @@ finally {
     if (Test-Path $roundRoot) { Remove-Item $roundRoot -Recurse -Force }
     if ($roundBackupDir -and (Test-Path $roundBackupDir)) { Remove-Item $roundBackupDir -Recurse -Force }
 }
+
+# 14) Restore hop nhat (aggregate): moi muc lay trang thai goc SOM NHAT trong moi backup
+$aggRoot = Join-Path $env:TEMP ('Win11DebloatAggregateTest-' + [guid]::NewGuid().ToString('N'))
+$aggKey = 'HKCU:\Software\Win11DebloatAggregateTest'
+$aggA = Join-Path $aggRoot '20260101-000000-Safe'
+$aggB = Join-Path $aggRoot '20260102-000000-Extreme'
+try {
+    New-Item -ItemType Directory -Path $aggA -Force | Out-Null
+    New-Item -ItemType Directory -Path $aggB -Force | Out-Null
+    @{ Preset = 'Safe'; IsBaseline = $true } | ConvertTo-Json | Set-Content -Path (Join-Path $aggA 'manifest.json') -Encoding UTF8
+    @{ Preset = 'Extreme'; IsBaseline = $false } | ConvertTo-Json | Set-Content -Path (Join-Path $aggB 'manifest.json') -Encoding UTF8
+    $regA = @(
+        @{ Path = $aggKey; Name = 'OrigVal'; Type = 'DWord'; Existed = $true; KeyExisted = $true; OriginalType = 'DWord'; Value = '42' },
+        @{ Path = $aggKey; Name = 'OnlyA'; Type = 'DWord'; Existed = $true; KeyExisted = $true; OriginalType = 'DWord'; Value = '111' }
+    )
+    $regB = @(
+        @{ Path = $aggKey; Name = 'OrigVal'; Type = 'DWord'; Existed = $true; KeyExisted = $true; OriginalType = 'DWord'; Value = '99' },
+        @{ Path = $aggKey; Name = 'OnlyB'; Type = 'DWord'; Existed = $true; KeyExisted = $true; OriginalType = 'DWord'; Value = '222' }
+    )
+    $regA | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $aggA 'registry-original-values.json') -Encoding UTF8
+    $regB | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $aggB 'registry-original-values.json') -Encoding UTF8
+    @(@{ Name = 'Win11DebloatFakeSvc'; Existed = $true; StartMode = 'Auto'; State = 'Stopped' }) |
+        ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $aggA 'services-backup.json') -Encoding UTF8
+    @(@{ Name = 'AppA'; DisplayName = 'App A'; PackageFullName = 'AppA_1.0_x64__fake' }) |
+        ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $aggA 'removed-appx.json') -Encoding UTF8
+    @(@{ Name = 'AppB'; DisplayName = 'App B'; PackageFullName = 'AppB_2.0_x64__fake' }) |
+        ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $aggB 'removed-appx.json') -Encoding UTF8
+    (Get-Item $aggA).LastWriteTime = (Get-Date).AddDays(-2)
+    (Get-Item $aggB).LastWriteTime = (Get-Date).AddDays(-1)
+    if (Test-Path $aggKey) { Remove-Item $aggKey -Recurse -Force }
+    New-Item -Path $aggKey -Force | Out-Null
+    New-ItemProperty -Path $aggKey -Name 'OrigVal' -Value 123 -PropertyType DWord -Force | Out-Null
+    Restore-Backup -Aggregate -BackupRoot $aggRoot
+    $aggProps = Get-ItemProperty -Path $aggKey
+    Assert-True 'Aggregate: OrigVal lay ban ghi som nhat (42 chu khong phai 99)' ($aggProps.OrigVal -eq 42)
+    Assert-True 'Aggregate: OnlyA (chi co o backup cu) duoc khoi phuc' ($aggProps.OnlyA -eq 111)
+    Assert-True 'Aggregate: OnlyB (chi co o backup moi) duoc khoi phuc' ($aggProps.OnlyB -eq 222)
+    $aggGen = [string](Get-Content -Path (Join-Path $aggA 'Restore-Appx.ps1') -Raw -Encoding UTF8)
+    Assert-True 'Aggregate: Restore-Appx hop nhat Appx tu moi backup' (($aggGen -match 'AppA_1') -and ($aggGen -match 'AppB_2'))
+}
+catch {
+    Write-Output ("  Aggregate loi: {0}" -f $_.Exception.Message)
+    Assert-True 'Aggregate khong loi' $false
+}
+finally {
+    if (Test-Path $aggKey) { Remove-Item $aggKey -Recurse -Force }
+    if (Test-Path $aggRoot) { Remove-Item $aggRoot -Recurse -Force }
+}
+
+$invalidThrew = $false
+try { Restore-Backup -BackupPath (Join-Path $env:TEMP 'Win11DebloatNoSuchBackupXYZ') } catch { $invalidThrew = $true }
+Assert-True 'Restore-Backup tu choi thu muc thieu manifest.json' $invalidThrew
+
+$taskRecNow = Get-ScheduledTaskStateRecord -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\' -TaskName 'Consolidator'
+Assert-True 'Get-ScheduledTaskStateRecord doc duoc task he thong' ($taskRecNow.ContainsKey('Existed') -and $taskRecNow.ContainsKey('State'))
+$guidNow = Get-ActivePowerSchemeGuid
+Assert-True 'Get-ActivePowerSchemeGuid tra GUID hop le' ($guidNow -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+$dtNow = Get-DynamicTickState
+Assert-True 'Get-DynamicTickState tra hashtable co Present/Queried' ($dtNow.ContainsKey('Present') -and $dtNow.ContainsKey('Queried'))
+Assert-True 'GUI co busy-guard chong chay song song' ($scriptTextNow -match 'GuiBusy')
+Assert-True 'GUI xac nhan Insane theo muc duoc tick' ($scriptTextNow -match 'hasInsaneItems')
+Assert-True 'Scheduled tasks nam trong tab Gaming de bo tick duoc' ($scriptTextNow -match [regex]::Escape("Kind = 'Task'"))
+Assert-True 'Co chan Appx tren host thieu Get-AppxPackage (pwsh7)' ($scriptTextNow -match [regex]::Escape('Get-Command Get-AppxPackage'))
 
 Write-Host ''
 Write-Host ("KET QUA: {0} PASS, {1} FAIL" -f $script:Pass, $script:Fail) -ForegroundColor $(if ($script:Fail -gt 0) { 'Red' } else { 'Green' })

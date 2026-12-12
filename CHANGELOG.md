@@ -4,6 +4,34 @@ Mọi thay đổi đáng chú ý của dự án đều được ghi ở đây.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/), dự án theo
 [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.0.3] - 2026-12-12
+
+### Fixed
+- **Restore mặc định sai khi Apply nhiều preset khác nhau:** baseline chỉ chụp selection của lần chạy đầu
+  (chạy Safe trước rồi Extreme thì Restore về baseline không hoàn lại các mục Extreme). Restore mặc định nay
+  **hợp nhất mọi backup** — mỗi mục lấy bản ghi sớm nhất từng được ghi nhận; `-BackupPath` vẫn undo riêng một lần chạy.
+- **GUI vòng qua xác nhận Insane:** tick tay bất kỳ mục mức Insane (kể cả ở preset thấp hơn) nay cũng qua xác nhận kép.
+  Scheduled tasks đưa vào tab Gaming để bỏ tick được thay vì tự áp theo preset.
+- **GUI chạy song song:** thêm busy-guard (chặn bấm Restore/đổi preset giữa lúc Apply do `DoEvents` bơm sự kiện).
+- **Dry-Run Restore ghi file:** không còn sinh `Restore-Appx.ps1` khi Dry-Run.
+- **Báo thành công giả còn sót:** restore DNS và khởi động lại service nay báo Warn khi thất bại;
+  restore service có StartMode `Boot`/`System` được xử lý qua `sc.exe` thay vì bỏ qua im lặng;
+  task ở trạng thái `Hidden` được giữ nguyên thay vì Enable.
+- **Validate backup:** Restore từ chối thư mục thiếu `manifest.json` thay vì kết thúc "thành công" rỗng.
+- **Registry restore giữ đúng kiểu dữ liệu gốc:** backup lưu `OriginalType` (kể cả Binary dạng base64,
+  MultiString dạng mảng, QWord) và restore ghi lại đúng kiểu; nhánh xóa `(Default)` cho backup cũ chỉ xóa key khi key đã rỗng.
+- **OneDrive:** Restore (từ backup Insane) tự cài lại khi máy còn sẵn `OneDriveSetup.exe`, có kiểm tra exit code;
+  không còn thì báo rõ để tải từ Microsoft.
+- **Script `Restore-Appx.ps1` tự sinh:** báo cáo số app khôi phục thất bại, kiểm tra winget tồn tại + exit code từng app.
+- **Pattern Teams thu hẹp** từ `*Teams*` thành `*MSTeams*` (tránh bắt nhầm app bên thứ ba chứa chuỗi "teams");
+  thư mục backup thêm mili-giây chống trùng tên khi chạy liên tiếp; one-liner ghim theo tag phát hành thay vì `main`;
+  chặn trường hợp host thiếu `Get-AppxPackage` (PowerShell 7) với thông báo rõ thay vì im lặng bỏ qua Appx.
+
+### Tests
+- Thêm test hợp nhất nhiều backup (mỗi mục lấy gốc sớm nhất), từ chối thư mục thiếu manifest, Dry-Run không ghi file,
+  restore lệch kiểu registry (String gốc vs DWord của tweak), và các helper đọc trạng thái task/power/dynamic-tick.
+  Cách ly test in-memory vào tiến trình con để không làm bẩn scope của bộ test. Tổng: 66 test.
+
 ## [1.0.2] - 2026-12-11
 
 ### Fixed

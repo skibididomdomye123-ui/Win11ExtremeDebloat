@@ -13,10 +13,10 @@ Gỡ ứng dụng rác cài sẵn (Bing News, Clipchamp, Widgets, Copilot, Candy
 Mở **PowerShell** (không cần mở sẵn quyền Admin, script sẽ tự xin quyền), dán nguyên dòng này rồi Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/main/Win11Debloat.ps1 | iex
+irm https://raw.githubusercontent.com/skibididomdomye123-ui/Win11ExtremeDebloat/v1.0.3/Win11Debloat.ps1 | iex
 ```
 
-GUI sẽ mở với preset **Extreme** được tick sẵn. Tick thêm **Dry‑Run** ở lần đầu để xem trước mọi thay đổi, ưng ý mới bỏ tick Dry‑Run và nhấn **ÁP DỤNG**.
+GUI sẽ mở với preset **Extreme** được tick sẵn. Tick thêm **Dry‑Run** ở lần đầu để xem trước mọi thay đổi, ưng ý mới bỏ tick Dry‑Run và nhấn **ÁP DỤNG**. (One-liner ghim theo tag `v1.0.3` để bản chạy luôn khớp bản Release.)
 
 > Thích tải file về máy cho chắc? Xuống mục [Releases](https://github.com/skibididomdomye123-ui/Win11ExtremeDebloat/releases) tải `Win11ExtremeDebloat-v1.0.0.zip` (chỉ gồm 2 file `.bat` + `.ps1`), giải nén rồi double-click `Run-Win11Debloat.bat`.
 
@@ -47,7 +47,7 @@ GUI sẽ mở với preset **Extreme** được tick sẵn. Tick thêm **Dry‑R
 # Preset Insane (bắt buộc xác nhận -ForceInsane khi chạy tự động)
 .\Win11Debloat.ps1 -Preset Insane -NoGui -ForceInsane
 
-# Hoàn tác về baseline gốc (backup lần chạy đầu tiên; không có baseline thì lấy backup gần nhất)
+# Hoàn tác mặc định: hợp nhất mọi backup, mỗi mục về trạng thái gốc sớm nhất từng được ghi nhận
 .\Win11Debloat.ps1 -Restore
 
 # Hoàn tác từ một backup cụ thể
@@ -80,9 +80,9 @@ Trước mỗi lần áp dụng thật (trừ Dry‑Run), script tự động:
 3. **Lưu trạng thái gốc của service** (`services-backup.json`), **scheduled tasks**, **power scheme đang active**, `disablelastaccess` (fsutil), `disabledynamictick` (bcdedit) và DNS gốc nếu bạn tick đổi DNS.
 4. Lưu danh sách Appx trước khi gỡ và danh sách đã gỡ (`removed-appx.json`).
 
-Muốn quay lại? Nhấn nút **Hoàn tác (Restore)** trong GUI hoặc chạy `-Restore`. Mặc định Restore sẽ về **baseline gốc** (backup của lần chạy đầu tiên) — kể cả khi bạn Apply nhiều lần, backup mới nhất chứa trạng thái đã sửa cũng không làm mất đường về nguyên bản. Muốn chỉ undo riêng một lần chạy cụ thể, dùng `-Restore -BackupPath <thư mục backup đó>`. Script sẽ import registry, trả service + scheduled tasks + power plan + fsutil + dynamic tick về trạng thái gốc, và **sinh sẵn `Restore-Appx.ps1`** trong thư mục backup để cài lại các Appx đã gỡ.
+Muốn quay lại? Nhấn nút **Hoàn tác (Restore)** trong GUI hoặc chạy `-Restore`. Restore mặc định sẽ **hợp nhất mọi thư mục backup**: mỗi registry value, service, scheduled task... được trả về trạng thái gốc *sớm nhất từng được ghi nhận* (bản ghi đầu tiên của mục đó trong bất kỳ backup nào) — kể cả khi bạn chạy Safe trước rồi Extreme sau, hoặc Apply nhiều lần, đường về nguyên bản vẫn nguyên vẹn. Muốn chỉ undo riêng một lần chạy cụ thể, dùng `-Restore -BackupPath <thư mục backup đó>` để khôi phục đúng theo backup của lần chạy đó. Script sẽ import registry, trả service + scheduled tasks + power plan + fsutil + dynamic tick + DNS về trạng thái gốc, và **sinh sẵn `Restore-Appx.ps1`** (hợp nhất danh sách Appx đã gỡ từ mọi backup) để cài lại các Appx đã gỡ.
 
-⚠️ **Giới hạn trung thực**: Appx đã gỡ không thể tự khôi phục 100% bằng script (gói Store phải cài lại từ kho Microsoft), và preset **Insane** gỡ OneDrive thì Restore cũng không tự cài lại OneDrive (hãy tải OneDriveSetup từ Microsoft hoặc dùng Restore Point). Nếu cần khôi phục tuyệt đối, dùng chính Restore Point của Windows (`rstrui.exe`) chọn mốc `Win11Debloat-*` mới nhất — đó là lý do bước 1 luôn bật mặc định.
+⚠️ **Giới hạn trung thực**: Appx đã gỡ không thể tự khôi phục 100% bằng script (gói Store phải cài lại từ kho Microsoft). Với preset **Insane** đã gỡ OneDrive: Restore sẽ tự cài lại *nếu máy còn sẵn `OneDriveSetup.exe`*; không còn thì hãy tải OneDriveSetup từ Microsoft hoặc dùng Restore Point của Windows. Nếu cần khôi phục tuyệt đối, dùng chính Restore Point (`rstrui.exe`) — đó là lý do bước 1 luôn bật mặc định.
 
 Toàn bộ backup nằm ở `backups\<thời gian>-<Preset>\` cạnh file script (nếu thư mục đó chỉ-đọc thì tự chuyển sang `Desktop\Win11Debloat-Backups\`). Log chạy nằm ở `Win11Debloat-Log*.txt` trên Desktop.
 
